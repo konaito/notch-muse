@@ -18,11 +18,11 @@ python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$WORK" >/dev/null 2
 SERVER=$!
 trap 'kill $SERVER 2>/dev/null; rm -rf "$WORK"' EXIT
 sleep 0.5
-agent-browser --session macmuse-uitest set viewport 548 524 >/dev/null
-agent-browser --session macmuse-uitest open "http://127.0.0.1:$PORT/" >/dev/null
+agent-browser --session notchmuse-uitest set viewport 548 524 >/dev/null
+agent-browser --session notchmuse-uitest open "http://127.0.0.1:$PORT/" >/dev/null
 sleep 1
-agent-browser --session macmuse-uitest eval "window.__runTests().then(r => JSON.stringify(r))" > "$WORK/out.txt" 2>&1 || true
-agent-browser --session macmuse-uitest close >/dev/null 2>&1 || true
+agent-browser --session notchmuse-uitest eval "window.__runTests().then(r => JSON.stringify(r))" > "$WORK/out.txt" 2>&1 || true
+agent-browser --session notchmuse-uitest close >/dev/null 2>&1 || true
 python3 - "$WORK/out.txt" <<'PY'
 import json, sys
 raw = open(sys.argv[1]).read().strip().splitlines()[-1]

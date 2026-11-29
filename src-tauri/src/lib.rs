@@ -171,6 +171,7 @@ fn ui_event(name: String, app: AppHandle) {
     const ALLOWED: &[&str] = &[
         "hover:in", "hover:out", "key:in", "key:out", "hotkey",
         "mode:collapsed", "mode:peek", "mode:expanded", "send:ok", "send:error",
+        "status:connecting", "status:offline", "status:thinking", "status:unread", "status:idle",
     ];
     if !ALLOWED.contains(&name.as_str()) {
         return;
@@ -189,7 +190,7 @@ fn ui_event(name: String, app: AppHandle) {
 
 /// Bench mode: runs the same paths a hover (after its delay) and the hotkey run.
 #[tauri::command]
-fn bench_emit(event: String, app: AppHandle, state: tauri::State<AppState>) -> Result<Value, String> {
+async fn bench_emit(event: String, app: AppHandle, state: tauri::State<'_, AppState>) -> Result<Value, String> {
     if !state.bench {
         return Err("bench mode is off".into());
     }
@@ -460,7 +461,7 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building Muse");
+        .expect("error while building NotchMuse");
 
     app.run(|handle, event| {
         if let RunEvent::Exit = event {

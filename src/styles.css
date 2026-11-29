@@ -94,6 +94,7 @@ body {
 
 .avatar img,
 .avatar video {
+  display: block;
   position: absolute;
   inset: 0;
   width: 100%;
@@ -103,6 +104,10 @@ body {
 }
 
 /* Muse's display image arrives as black ink on white; show it light on the notch. */
+.avatar [hidden] {
+  display: none;
+}
+
 .avatar img.ink {
   filter: invert(1);
 }
@@ -307,23 +312,11 @@ body {
   color: var(--notch-muted-foreground);
 }
 
-.msg .meta {
-  display: block;
-  margin-bottom: var(--space-1);
-  font-size: var(--text-sm);
-  color: var(--notch-muted-foreground);
-}
-
 .msg.muse {
   font-size: var(--text-lg);
   line-height: 1.55;
   font-weight: 500;
   word-break: break-word;
-}
-
-.msg.muse.other {
-  font-size: var(--text-base);
-  color: var(--notch-muted-foreground);
 }
 
 /* Markdown inside Muse's replies. */

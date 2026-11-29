@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { newMdState, openableHref, renderMarkdown, type MdState } from "./markdown";
@@ -21,9 +21,12 @@ export type Snapshot = {
   backend: string;
   state: Record<string, unknown> & { connection?: string; caption?: string };
   activity: string;
+  activity_at?: number;
   messages: Message[];
   image: string | null;
-  avatar?: { kind: "image" | "video"; src: string } | null;
+  avatar?: { kind: "image"; src: string } | null;
+  /** Muse's state videos from the official app (HatchIdle, HatchWorking, ...), as file paths. */
+  videos?: Record<string, string>;
   geometry?: { notch_width: number; notch_height: number; has_notch: boolean };
   dev?: { force?: string | null; bench?: string | null };
   hotkey?: string;
@@ -158,12 +161,30 @@ function peek(text: string) {
 
 // ---------- Status ----------
 
+/** Activity text older than this is left over, not work in progress. */
+const ACTIVITY_FRESH_MS = 30_000;
+/** A sent turn with no reply after this long is no longer "thinking". */
+const REPLY_WAIT_MS = 120_000;
+let statusTimer = 0;
+
 function isThinking(s: Snapshot): boolean {
-  if (s.activity) return true;
+  const now = Date.now();
+  let until = 0;
+  let thinking = false;
+  if (s.activity && s.activity_at && now - s.activity_at < ACTIVITY_FRESH_MS) {
+    thinking = true;
+    until = s.activity_at + ACTIVITY_FRESH_MS;
+  }
   const last = s.messages[s.messages.length - 1];
-  if (!last) return false;
-  if (last.role === "muse") return last.status === "streaming";
-  return last.status === "sending" || last.status === "sent";
+  if (last?.role === "muse" && last.status === "streaming") thinking = true;
+  if (last?.role === "you" && (last.status === "sending" || last.status === "sent") && now - last.at < REPLY_WAIT_MS) {
+    thinking = true;
+    until = Math.max(until, last.at + REPLY_WAIT_MS);
+  }
+  // Re-check when the time-limited reason runs out, so "thinking" cannot stick.
+  window.clearTimeout(statusTimer);
+  if (until > now) statusTimer = window.setTimeout(renderStatus, until - now + 50);
+  return thinking;
 }
 
 export type Status = "connecting" | "offline" | "thinking" | "unread" | "idle";
@@ -186,8 +207,12 @@ function renderStatus() {
   if (s?.backend === "another muse-mac is running") label = "別の muse-mac が動いています";
   if (s?.backend === "gadget not installed") label = "ガジェット未導入";
   if (status === "thinking" && s?.activity) label = s.activity.slice(0, 24);
-  if (island.dataset.status !== status) island.dataset.status = status;
+  if (island.dataset.status !== status) {
+    island.dataset.status = status;
+    uiEvent(`status:${status}`);
+  }
   if (statusText.textContent !== label) statusText.textContent = label;
+  if (s) renderAvatar(s, status);
 }
 
 // ---------- Thread ----------
@@ -198,15 +223,10 @@ let displayCard: HTMLElement | null = null;
 let displayKey = "";
 
 function messageElement(m: Message) {
+  // One conversation: replies to other devices and the official app's history
+  // look the same as turns made here. Where a message came from stays in data only.
   const el = document.createElement("div");
   el.className = `msg ${m.role}`;
-  if (m.role === "muse" && m.mine === false) {
-    el.classList.add("other");
-    const meta = document.createElement("span");
-    meta.className = "meta";
-    meta.textContent = "別の端末での会話";
-    el.append(meta);
-  }
   const body = document.createElement("div");
   if (m.role === "muse") body.className = "md";
   el.append(body);
@@ -254,6 +274,12 @@ function renderThread(s: Snapshot): boolean {
       item.el.classList.toggle("failed", ["failed", "refused", "not connected"].includes(m.status));
     }
   }
+  // History from the official app can arrive older than what is shown; keep time order.
+  const order = messages.filter((m) => rendered.has(m.key)).map((m) => rendered.get(m.key)!.el);
+  const current = [...thread.querySelectorAll(":scope > .msg")];
+  if (order.length !== current.length || order.some((el, i) => el !== current[i])) {
+    for (const el of order) thread.insertBefore(el, displayCard);
+  }
   renderDisplayCard(s);
   return thread.scrollHeight > before;
 }
@@ -282,7 +308,7 @@ function renderDisplayCard(s: Snapshot) {
   const text = document.createElement("div");
   const label = document.createElement("span");
   label.className = "label";
-  label.textContent = "MacMuse の表示";
+  label.textContent = "NotchMuse の表示";
   const cap = document.createElement("div");
   cap.className = "caption";
   cap.textContent = caption || "画像";
@@ -300,31 +326,46 @@ thread.addEventListener("click", (event) => {
 });
 
 // ---------- Avatar ----------
+// The still avatar normally; a state video only while something is happening
+// or the island is open, so an idle, closed notch decodes no video.
 
-let avatarSrc = "";
-function renderAvatar(s: Snapshot) {
-  const avatar = s.avatar ?? (s.image ? { kind: "image" as const, src: s.image } : null);
-  const src = avatar ? `${avatar.kind}:${avatar.src}` : "";
-  if (src === avatarSrc) return;
-  avatarSrc = src;
-  avatarBox.replaceChildren();
-  if (!avatar) return;
-  if (avatar.kind === "video") {
-    const video = document.createElement("video");
-    video.src = avatar.src;
-    video.muted = true;
-    video.loop = true;
-    video.autoplay = true;
-    video.playsInline = true;
-    avatarBox.append(video);
-  } else {
-    const img = document.createElement("img");
-    img.src = avatar.src;
-    img.alt = "";
-    // Only Muse's own display images are ink-on-white; a real avatar keeps its colours.
-    if (!s.avatar) img.classList.add("ink");
-    avatarBox.append(img);
+const avatarImg = document.createElement("img");
+avatarImg.alt = "";
+const avatarVideo = document.createElement("video");
+avatarVideo.muted = true;
+avatarVideo.loop = true;
+avatarVideo.playsInline = true;
+avatarVideo.hidden = true;
+avatarBox.append(avatarImg, avatarVideo);
+let avatarImgSrc = "";
+let avatarVideoSrc = "";
+
+const VIDEO_FOR: Partial<Record<Status, string>> = { thinking: "HatchWorking", unread: "HatchWave" };
+
+function renderAvatar(s: Snapshot, status: Status) {
+  const still = s.avatar?.src ?? s.image ?? "";
+  if (still !== avatarImgSrc) {
+    avatarImgSrc = still;
+    avatarImg.src = still;
+    avatarImg.hidden = !still;
+    // Only Muse's own display images are ink-on-white; the real avatar keeps its colours.
+    avatarImg.classList.toggle("ink", !s.avatar && !!s.image);
   }
+  const stem = VIDEO_FOR[status] ?? (ui.mode === "expanded" ? "HatchIdle" : null);
+  const path = stem ? s.videos?.[stem] : undefined;
+  const src = path ? convertFileSrc(path) : "";
+  if (src === avatarVideoSrc) return;
+  avatarVideoSrc = src;
+  if (!src) {
+    avatarVideo.pause();
+    avatarVideo.hidden = true;
+    avatarVideo.removeAttribute("src");
+    avatarVideo.load();
+    return;
+  }
+  avatarVideo.src = src;
+  avatarVideo.hidden = false;
+  void avatarVideo.play().catch(() => (avatarVideo.hidden = true));
 }
 
 // ---------- Snapshot ----------
@@ -344,7 +385,6 @@ export function apply(s: Snapshot) {
     root.setProperty("--peek-h", `${s.shapes.peek.h}px`);
   }
   if (s.settle_ms) ui.closeMs = s.settle_ms.close;
-  renderAvatar(s);
   const grew = renderThread(s);
   afterContentChange(grew);
 

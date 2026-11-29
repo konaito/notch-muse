@@ -86,6 +86,7 @@ export async function runBench(label: string, runs = 5) {
   await listen<Mode>("notch://mode", (event) => (lastMode = { mode: event.payload, at: performance.now() }));
   const ops: Record<string, Run[]> = { open: [], close: [], hover: [], hotkey: [], send: [], stream: [] };
   const settle = async () => {
+    input.blur();
     requestMode("collapsed");
     await sleep(900);
   };
@@ -101,6 +102,7 @@ export async function runBench(label: string, runs = 5) {
     await sleep(300);
     await invoke("bench_emit", { event: "hover_out" });
     await sleep(900);
+    input.blur();
     ops.hotkey.push(await measure(() => invoke("bench_emit", { event: "hotkey" }), motion, { waitFocus: true, expect: "expanded" }));
     await settle();
     requestMode("expanded");

@@ -22,7 +22,7 @@ use tauri::{AppHandle, Emitter};
 
 const MAX_HISTORY: usize = 2000;
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
-const DISPLAY_NAME: &str = "MacMuse";
+const DISPLAY_NAME: &str = "NotchMuse";
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -40,6 +40,10 @@ pub struct Message {
     pub mine: Option<bool>,
     #[serde(default)]
     pub channel: Option<String>,
+    /// Muse's own message id, when known: the same reply from the stream and
+    /// from the official app's transcript is one message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -77,6 +81,7 @@ pub fn merge_messages(history: &mut Vec<Message>, index: &mut HashMap<String, us
             at: raw.get("at").and_then(Value::as_u64).unwrap_or_else(now_ms),
             mine: raw.get("mine").and_then(Value::as_bool),
             channel: raw.get("channel").and_then(Value::as_str).map(str::to_string),
+            server_id: raw.get("server_id").and_then(Value::as_str).map(str::to_string),
         };
         match index.get(&message.key) {
             Some(&i) => {
@@ -107,6 +112,68 @@ fn rebuild_index(history: &[Message], index: &mut HashMap<String, usize>) {
     }
 }
 
+const ENDO_PREFIX: &str = "endo:";
+/// A turn NotchMuse sent and the same turn in the official app's transcript are one message.
+const SAME_TURN_WINDOW_MS: u64 = 10 * 60 * 1000;
+
+/// Upserts the official app's transcript into the history under "endo:<id>" keys.
+pub fn merge_endo(history: &mut Vec<Message>, index: &mut HashMap<String, usize>, incoming: &[crate::endo::EndoMessage]) -> bool {
+    let mut changed = false;
+    for m in incoming {
+        let message = Message {
+            key: format!("{ENDO_PREFIX}{}", m.id),
+            role: m.role.clone(),
+            text: m.text.clone(),
+            status: "done".into(),
+            at: m.at,
+            mine: None,
+            channel: Some("muse_app".into()),
+            // In the transcript, `id` is the messageId (checked: equal for every message).
+            server_id: Some(m.id.clone()),
+        };
+        match index.get(&message.key) {
+            Some(&i) if history[i] == message => {}
+            Some(&i) => {
+                history[i] = message;
+                changed = true;
+            }
+            None => {
+                index.insert(message.key.clone(), history.len());
+                history.push(message);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// The last `limit` messages in time order, without transcript copies of turns
+/// that NotchMuse itself already has: same messageId, or (for turns typed here,
+/// whose server id the gadget never learns) same role and text close in time.
+pub fn conversation(history: &[Message], limit: usize) -> Vec<Message> {
+    let norm = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let local: Vec<&Message> = history.iter().filter(|m| !m.key.starts_with(ENDO_PREFIX)).collect();
+    let ids: std::collections::HashSet<&str> = local.iter().filter_map(|m| m.server_id.as_deref()).collect();
+    let texts: Vec<(&str, String, u64)> = local.iter().map(|m| (m.role.as_str(), norm(&m.text), m.at)).collect();
+    let mut out: Vec<Message> = history
+        .iter()
+        .filter(|m| {
+            if !m.key.starts_with(ENDO_PREFIX) {
+                return true;
+            }
+            if m.server_id.as_deref().is_some_and(|id| ids.contains(id)) {
+                return false;
+            }
+            let text = norm(&m.text);
+            !texts.iter().any(|(role, t, at)| *role == m.role && *t == text && at.abs_diff(m.at) <= SAME_TURN_WINDOW_MS)
+        })
+        .cloned()
+        .collect();
+    out.sort_by_key(|m| m.at);
+    let start = out.len().saturating_sub(limit);
+    out.split_off(start)
+}
+
 /// Messages left mid-flight by a previous run can no longer change.
 pub fn settle_loaded(history: &mut [Message]) {
     for m in history.iter_mut() {
@@ -119,6 +186,10 @@ pub fn settle_loaded(history: &mut [Message]) {
 }
 
 struct Inner {
+    /// Muse's avatar from the official app's cache, as a data URL.
+    endo_avatar: Option<String>,
+    /// Muse's state videos bundled with the official app, by state name.
+    endo_videos: Vec<(String, String)>,
     port: Option<u16>,
     token: Option<String>,
     run_id: u64,
@@ -126,6 +197,8 @@ struct Inner {
     backend: String,
     state: Value,
     activity: String,
+    /// When `activity` last changed; a stale activity text is not "thinking".
+    activity_at: u64,
     history: Vec<Message>,
     index: HashMap<String, usize>,
     history_dirty: bool,
@@ -137,6 +210,8 @@ struct Inner {
 
 pub struct Backend {
     inner: Mutex<Inner>,
+    endo_avatar_dirty: AtomicBool,
+    endo_transcript_dirty: AtomicBool,
     quitting: AtomicBool,
     gadget_dir: PathBuf,
     data_dir: PathBuf,
@@ -158,6 +233,8 @@ impl Backend {
         let image = fs::read(data_dir.join("avatar.png")).ok().map(|b| png_data_url(&b));
         Arc::new(Self {
             inner: Mutex::new(Inner {
+                endo_avatar: None,
+                endo_videos: Vec::new(),
                 port: None,
                 token: None,
                 run_id: 0,
@@ -165,6 +242,7 @@ impl Backend {
                 backend: "starting".into(),
                 state: json!({}),
                 activity: String::new(),
+                activity_at: 0,
                 history,
                 index,
                 history_dirty: false,
@@ -174,6 +252,8 @@ impl Backend {
                 last_emitted: String::new(),
             }),
             quitting: AtomicBool::new(false),
+            endo_avatar_dirty: AtomicBool::new(true),
+            endo_transcript_dirty: AtomicBool::new(true),
             gadget_dir,
             data_dir,
             http: reqwest::blocking::Client::builder().timeout(Duration::from_secs(5)).build().expect("http client"),
@@ -181,6 +261,11 @@ impl Backend {
     }
 
     pub fn start(self: &Arc<Self>, app: AppHandle) {
+        let me = self.clone();
+        crate::endo::watch(move |kind| match kind {
+            crate::endo::Kind::Avatar | crate::endo::Kind::Manifest => me.endo_avatar_dirty.store(true, Ordering::SeqCst),
+            crate::endo::Kind::Transcript => me.endo_transcript_dirty.store(true, Ordering::SeqCst),
+        });
         let me = self.clone();
         thread::spawn(move || me.supervise());
         let me = self.clone();
@@ -290,9 +375,39 @@ impl Backend {
         self.save_history();
     }
 
+    /// Reads what the official Muse app has cached, when it changed. Read-only;
+    /// a missing or reshaped cache leaves the current values in place.
+    fn refresh_endo(&self) {
+        if self.endo_avatar_dirty.swap(false, Ordering::SeqCst) {
+            let avatar = crate::endo::avatar().map(|(mime, bytes)| {
+                format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))
+            });
+            let videos: Vec<(String, String)> = crate::endo::bundled_videos()
+                .into_iter()
+                .filter_map(|(stem, path)| Some((stem, path.to_str()?.to_string())))
+                .collect();
+            let mut inner = self.inner.lock().unwrap();
+            if avatar.is_some() {
+                inner.endo_avatar = avatar;
+            }
+            inner.endo_videos = videos;
+        }
+        if self.endo_transcript_dirty.swap(false, Ordering::SeqCst) {
+            let messages = crate::endo::transcript();
+            if !messages.is_empty() {
+                let mut inner = self.inner.lock().unwrap();
+                let Inner { history, index, .. } = &mut *inner;
+                if merge_endo(history, index, &messages) {
+                    inner.history_dirty = true;
+                }
+            }
+        }
+    }
+
     fn poll(self: Arc<Self>, app: AppHandle) {
         let mut last_save = Instant::now();
         while !self.quitting.load(Ordering::SeqCst) {
+            self.refresh_endo();
             self.poll_once();
             if last_save.elapsed() > Duration::from_secs(1) {
                 self.save_history();
@@ -356,7 +471,11 @@ impl Backend {
                 inner.state = s;
             }
             if let Some(c) = chat {
-                inner.activity = c.get("activity").and_then(Value::as_str).unwrap_or("").to_string();
+                let activity = c.get("activity").and_then(Value::as_str).unwrap_or("").to_string();
+                if activity != inner.activity {
+                    inner.activity = activity;
+                    inner.activity_at = now_ms();
+                }
                 if let Some(list) = c.get("messages").and_then(Value::as_array) {
                     let Inner { history, index, .. } = &mut *inner;
                     if merge_messages(history, index, run_id, list) {
@@ -409,13 +528,18 @@ impl Backend {
 
     pub fn snapshot(&self) -> Value {
         let inner = self.inner.lock().unwrap();
-        let start = inner.history.len().saturating_sub(300);
+        let messages = conversation(&inner.history, 300);
+        let videos: serde_json::Map<String, Value> =
+            inner.endo_videos.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
         json!({
             "backend": inner.backend,
             "state": inner.state,
             "activity": inner.activity,
-            "messages": &inner.history[start..],
+            "activity_at": inner.activity_at,
+            "messages": messages,
             "image": inner.image,
+            "avatar": inner.endo_avatar.as_ref().map(|src| json!({ "kind": "image", "src": src })),
+            "videos": videos,
         })
     }
 
@@ -530,10 +654,37 @@ mod tests {
     }
 
     #[test]
+    fn transcript_joins_history_in_time_order_without_duplicate_turns() {
+        let mut history = Vec::new();
+        let mut index = HashMap::new();
+        let local = vec![
+            json!({"id": 1, "role": "you", "text": "hello  there", "status": "sent", "at": 100_000}),
+            json!({"id": 2, "role": "muse", "text": "hi", "status": "done", "at": 101_000}),
+            json!({"id": 3, "role": "muse", "text": "streamed", "status": "done", "at": 200_000, "server_id": "srv-9"}),
+        ];
+        merge_messages(&mut history, &mut index, 7, &local);
+        let endo = |id: &str, role: &str, text: &str, at: u64| crate::endo::EndoMessage { id: id.into(), role: role.into(), text: text.into(), at };
+        let transcript = vec![
+            endo("a", "you", "from the phone", 50_000),
+            endo("b", "you", "hello there", 100_400),
+            endo("c", "muse", "hi", 101_200),
+            endo("d", "muse", "hi", 900_000_000),
+            // Same reply as 7:3 by messageId, even with different text and time.
+            endo("srv-9", "muse", "streamed, then edited", 700_000),
+        ];
+        assert!(merge_endo(&mut history, &mut index, &transcript));
+        assert!(!merge_endo(&mut history, &mut index, &transcript));
+        let shown: Vec<_> = conversation(&history, 10).into_iter().map(|m| m.key).collect();
+        // b and c are the same turns as 7:1 and 7:2; d is far apart in time, so it stays.
+        assert_eq!(shown, vec!["endo:a", "7:1", "7:2", "7:3", "endo:d"]);
+        assert_eq!(conversation(&history, 2).len(), 2);
+    }
+
+    #[test]
     fn loaded_history_settles_unfinished_messages() {
         let mut history = vec![
-            Message { key: "1:1".into(), role: "muse".into(), text: "x".into(), status: "streaming".into(), at: 0, mine: None, channel: None },
-            Message { key: "1:2".into(), role: "you".into(), text: "y".into(), status: "sending".into(), at: 0, mine: None, channel: None },
+            Message { key: "1:1".into(), role: "muse".into(), text: "x".into(), status: "streaming".into(), at: 0, mine: None, channel: None, server_id: None },
+            Message { key: "1:2".into(), role: "you".into(), text: "y".into(), status: "sending".into(), at: 0, mine: None, channel: None, server_id: None },
         ];
         settle_loaded(&mut history);
         assert_eq!(history[0].status, "done");

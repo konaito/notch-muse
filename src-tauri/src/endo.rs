@@ -708,6 +708,9 @@ mod tests {
         h.join().unwrap();
         let mut got = seen.lock().unwrap().clone();
         got.sort_by_key(|k| *k as u8);
+        // A poll can land between the truncate and the write of fs::write and
+        // report the same file twice; that is harmless, so compare the kinds.
+        got.dedup();
         assert_eq!(got, vec![Kind::Avatar, Kind::Transcript]);
     }
 
