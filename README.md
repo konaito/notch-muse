@@ -106,6 +106,7 @@ The terms contain no sentence that directly addresses publishing source code. Th
 - **Official app cache**: with "official app data" turned on in settings, NotchMuse reads files that Meta's Muse desktop app keeps in `~/Library/Caches/com.meta.endo/HatchEmbedDurableCache` (avatar, recent conversation) and shows the state videos bundled in `/Applications/Muse.app` (`Hatch*.mp4`). It only reads; it never modifies, moves or sends them. The format is not public and may stop working after an update. Off by default.
 - **No support**: the Muse Gadget SDK is "not a supported product" and may stop working without notice. Meta can suspend token access at any time.
 - **Community device**: unlike official gadgets there is no manufacturer attestation. It is meant for pairing your own Mac with your own account.
+- **In-app pairing is not yet proven end to end**: the setup form and its switch to the chat have been tested, including with a stand-in gadget. Granting Bluetooth to NotchMuse, advertising from inside the app, and confirming on a phone have not been tried from the app yet (the developer's Mac was already paired). Pairing from the command line with the same gadget code has worked: upstream reports it with Muse for iOS, and the author's Mac was paired that way. If in-app pairing fails, please open an issue.
 
 ## Official Muse app data (opt-in)
 
