@@ -36,39 +36,47 @@ URL = f"http://127.0.0.1:{port}/index.html?lang=en"
 BAD = []
 
 
+def lum(p):
+    return 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]
+
+
 def measure(page, name, browser, dpr, extra=""):
-    # Freeze running transitions so the box and the screenshot see the same frame.
+    # Freeze running transitions so the layout box and the screenshot see (nearly) the same frame.
     page.evaluate("document.getAnimations().forEach(a => a.pause())")
     page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
-    page.wait_for_timeout(50)
     box = page.locator(".notch-avatar").bounding_box()
     pad = 3
     png = page.screenshot(clip={"x": box["x"] - pad, "y": box["y"] - pad, "width": box["width"] + 2 * pad, "height": box["height"] + 2 * pad})
     page.evaluate("document.getAnimations().forEach(a => a.play())")
     im = Image.open(io.BytesIO(png)).convert("RGB")
     s = im.width / (box["width"] + 2 * pad)
-    cx, cy, r = pad + box["width"] / 2, pad + box["height"] / 2, box["width"] / 2
-    bright = 0
-    for py in range(im.height):
-        for px in range(im.width):
-            x, y = (px + 0.5) / s, (py + 0.5) / s
-            if not (pad <= x <= pad + box["width"] and pad <= y <= pad + box["height"]):
-                continue
-            if ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5 <= r + 0.6:
-                continue
-            p = im.getpixel((px, py))
-            if 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2] > 60:
-                bright += 1
-    # Share of device pixels outside the circle (inside the box) that are bright.
-    outside = sum(1 for py in range(im.height) for px in range(im.width)
-                  if pad <= (px + .5) / s <= pad + box["width"] and pad <= (py + .5) / s <= pad + box["height"]
-                  and (((px + .5) / s - cx) ** 2 + ((py + .5) / s - cy) ** 2) ** 0.5 > r + 0.6)
+    r = box["width"] / 2
+
+    def score(cx, cy):
+        bright = outside = 0
+        for py in range(im.height):
+            for px in range(im.width):
+                x, y = (px + 0.5) / s, (py + 0.5) / s
+                if abs(x - cx) > r or abs(y - cy) > r:
+                    continue
+                if ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5 <= r + 0.6:
+                    continue
+                outside += 1
+                if lum(im.getpixel((px, py))) > 60:
+                    bright += 1
+        return bright, outside
+
+    # Mid-transition the painted frame can sit up to a pixel off the layout box, so take the best fit
+    # within +-1.5 CSS px. A rounded square stays bright in its corners at every offset.
+    steps = [i / 2 for i in range(-3, 4)]
+    bright, outside = min((score(pad + r + dx, pad + r + dy) for dx in steps for dy in steps), key=lambda t: t[0] / t[1])
+    # Share of device pixels in the avatar's square but outside its circle that are bright.
     ratio = bright / outside if outside else 0
     ok = ratio < 0.05
     tag = f"{browser}-dpr{dpr}-{name}{extra}"
     k = max(1, round(8 / s))
     im.resize((im.width * k, im.height * k), Image.NEAREST).save(out / f"{label}-{tag}.png")
-    print(f"{'OK  ' if ok else 'BAD '} {tag:40s} box={box['width']:.1f} bright_outside_circle={bright}/{outside} ({ratio:.0%})")
+    print(f"{'OK  ' if ok else 'BAD '} {tag:40s} bright_outside_circle={bright}/{outside} ({ratio:.0%})")
     if not ok:
         BAD.append(tag)
     return ok
