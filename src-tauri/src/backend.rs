@@ -978,6 +978,10 @@ mod tests {
         assert_eq!(gadget_state_dir(old), Some(dirs_home().join("Library/Application Support/MuseMacGadget")));
         assert!(!is_gadget_command("/x/.venv/bin/python3 /x/.venv/bin/muse-mac identity --state-dir /tmp/s"));
         assert!(!is_gadget_command("/x/bin/pythonista /x/.venv/bin/muse-mac run"));
+        // The exact `ps -axo args=` line of the installed runtime (uv"s venv runs `python`).
+        let installed = "/Users/x/Library/Application Support/NotchMuse/gadget/.venv/bin/python /Users/x/Library/Application Support/NotchMuse/gadget/.venv/bin/muse-mac run --no-browser --name NotchMuse --token-stdin --state-dir /Users/x/Library/Application Support/MuseMacGadget --native-app /Users/x/Library/Application Support/NotchMuse/gadget/Muse Mac Gadget.app";
+        assert!(is_gadget_command(installed));
+        assert_eq!(gadget_state_dir(installed), Some(PathBuf::from("/Users/x/Library/Application Support/MuseMacGadget")));
     }
 
     #[test]

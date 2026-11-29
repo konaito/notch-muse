@@ -186,7 +186,9 @@ function isThinking(s: Snapshot): boolean {
   const now = Date.now();
   let until = 0;
   let thinking = false;
-  if (s.activity && s.activity_at && now - s.activity_at < ACTIVITY_FRESH_MS) {
+  // An agent.status that says idle ("online") is news, not work.
+  const idleCode = s.activity_code != null && IDLE_CODES.has(s.activity_code);
+  if (s.activity && s.activity_at && now - s.activity_at < ACTIVITY_FRESH_MS && !idleCode) {
     thinking = true;
     until = s.activity_at + ACTIVITY_FRESH_MS;
   }

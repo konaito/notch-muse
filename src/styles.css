@@ -143,10 +143,10 @@ body {
 }
 
 .status-text {
-  left: calc(50% + var(--notch-w) / 2 + 36px);
-  /* From beside the mark to the panel's edge; longer English labels end in an ellipsis
-     and show in full as a tooltip. */
-  max-width: calc(var(--open-w) / 2 - var(--notch-w) / 2 - 36px - 16px);
+  /* Outside the collapsed wing (it must not peek out of the collapsed shape), up to
+     the panel's edge. Longer English labels end in an ellipsis and show in full as a tooltip. */
+  left: calc(50% + var(--notch-w) / 2 + 52px);
+  max-width: calc(var(--open-w) / 2 - var(--notch-w) / 2 - 52px - 16px);
   color: var(--notch-muted-foreground);
 }
 

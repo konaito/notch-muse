@@ -55,7 +55,7 @@ step "Signing identity"
 if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
   APPLE_SIGNING_IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -1)
 fi
-if [ -z "$APPLE_SIGNING_IDENTITY" ]; then
+if [ -z "$APPLE_SIGNING_IDENTITY" ] || [ "$APPLE_SIGNING_IDENTITY" = "-" ]; then
   APPLE_SIGNING_IDENTITY="-"
   cat <<'EOF'
 No "Apple Development" certificate found: signing ad-hoc.

@@ -282,12 +282,18 @@ fn set_settings(settings: Settings, app: AppHandle, state: tauri::State<AppState
     state.backend.set_settings(settings);
 }
 
-/// Lets the page play the official app's bundled state videos only while the
-/// user allows reading the official app's data.
+/// Lets the page play the official app's bundled state videos once the user
+/// allows reading the official app's data. The scope starts empty, so a launch
+/// with the setting off cannot open them. Turning it off stops sending the
+/// paths; the scope is not narrowed (Tauri cannot undo a forbid), so the files
+/// stay openable until the next launch.
 fn allow_official_videos(app: &AppHandle, allow: bool) {
+    if !allow {
+        return;
+    }
     let scope = app.asset_protocol_scope();
     for (_, path) in endo::bundled_videos() {
-        let _ = if allow { scope.allow_file(&path) } else { scope.forbid_file(&path) };
+        let _ = scope.allow_file(&path);
     }
 }
 

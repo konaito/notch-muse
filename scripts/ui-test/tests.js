@@ -151,9 +151,10 @@ window.__runTests = async function () {
   await update({ state: { connection: "connected" }, activity_code: "waiting_for_subagents", pending_approvals: 0 });
   const activityLabel = rightLabel();
   const busy = island.dataset.status;
-  await update({ activity_code: "online" });
+  await update({ activity_code: "online", activity: "online", activity_at: Date.now() });
   const idleLabel = rightLabel();
-  results.push({ name: "right side shows Muse's activity", ok: activityLabel === "サブエージェント待ち" && busy === "thinking" && idleLabel === "待機中", detail: { activityLabel, busy, idleLabel } });
+  const idleMark = island.dataset.status;
+  results.push({ name: "right side shows Muse's activity", ok: activityLabel === "サブエージェント待ち" && busy === "thinking" && idleLabel === "待機中" && idleMark === "idle", detail: { activityLabel, busy, idleLabel, idleMark } });
 
   // A reply that reached another device marks unread; approvals take priority over it.
   snap.messages = [...snap.messages, { key: "t:other", role: "muse", text: "ほかの端末への返事", status: "done", at: 200, mine: false }];
