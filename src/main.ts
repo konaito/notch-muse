@@ -83,9 +83,12 @@ function sizeFor(m: Mode): { w: number; h: number; ear: number } {
   }
 }
 
+const uiEvent = (name: string) => void invoke("ui_event", { name }).catch(() => {});
+
 function setMode(next: Mode) {
   if (forced) next = forced;
   if (next === mode && island.classList.contains(next)) return;
+  uiEvent(`mode:${next}`);
   const prev = sizeFor(mode);
   const size = sizeFor(next);
   mode = next;
@@ -342,7 +345,9 @@ form.addEventListener("submit", async (event) => {
   input.value = "";
   try {
     await invoke("send_chat", { text });
+    uiEvent("send:ok");
   } catch (error) {
+    uiEvent("send:error");
     input.value = text;
     input.placeholder = String(error);
     setTimeout(() => (input.placeholder = "Muse に話しかける"), 3000);
@@ -380,6 +385,7 @@ async function main() {
   await listen<Snapshot>("muse://update", (event) => apply({ ...snapshot, ...event.payload } as Snapshot));
   await listen<boolean>("notch://hover", (event) => {
     hovering = event.payload;
+    uiEvent(hovering ? "hover:in" : "hover:out");
     window.clearTimeout(hoverTimer);
     if (hovering) {
       window.clearTimeout(collapseTimer);
@@ -390,9 +396,11 @@ async function main() {
   });
   await listen<boolean>("notch://key", (event) => {
     isKey = event.payload;
+    uiEvent(isKey ? "key:in" : "key:out");
     if (!isKey && !hovering && mode === "expanded") scheduleCollapse();
   });
   await listen("notch://hotkey", () => {
+    uiEvent("hotkey");
     if (mode === "expanded" && isKey) close();
     else open(true);
   });

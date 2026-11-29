@@ -57,6 +57,28 @@ fn place(app: &AppHandle, geometry: notch::Geometry, width: f64, height: f64) ->
     Ok(())
 }
 
+/// Appends `<ms> <event>` to ui-events.log: hover, key and mode changes only, no content.
+#[tauri::command]
+fn ui_event(name: String, app: AppHandle) {
+    const ALLOWED: &[&str] = &[
+        "hover:in", "hover:out", "key:in", "key:out", "hotkey",
+        "mode:collapsed", "mode:peek", "mode:expanded", "send:ok", "send:error",
+    ];
+    if !ALLOWED.contains(&name.as_str()) {
+        return;
+    }
+    let Ok(dir) = app.path().app_data_dir() else { return };
+    let path = dir.join("ui-events.log");
+    if std::fs::metadata(&path).map(|m| m.len() > 256 * 1024).unwrap_or(false) {
+        let _ = std::fs::remove_file(&path);
+    }
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        use std::io::Write;
+        let _ = writeln!(f, "{ms} {name}");
+    }
+}
+
 #[tauri::command]
 fn get_snapshot(state: tauri::State<AppState>) -> Value {
     let mut snapshot = state.backend.snapshot();
@@ -183,7 +205,7 @@ pub fn run() {
                 })
                 .build(),
         )
-        .invoke_handler(tauri::generate_handler![get_snapshot, send_chat, set_frame, focus_panel, release_panel])
+        .invoke_handler(tauri::generate_handler![get_snapshot, send_chat, set_frame, focus_panel, release_panel, ui_event])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -199,7 +221,8 @@ pub fn run() {
             backend.start(app.handle().clone());
             app.manage(AppState { backend, geometry, dev, hotkey_ok: false.into() });
 
-            place(app.handle(), geometry, geometry.notch_width + 96.0, geometry.notch_height)?;
+            // Same as the collapsed size in main.ts: notch + two 44pt wings + two 8pt ears.
+            place(app.handle(), geometry, geometry.notch_width + 2.0 * 44.0 + 2.0 * 8.0, geometry.notch_height)?;
             #[cfg(target_os = "macos")]
             make_panel(app.handle());
 

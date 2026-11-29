@@ -45,10 +45,12 @@ Muse がこの Mac のノッチに住む Tauri v2 アプリです。ノッチの
 
 ```sh
 bun install
-bun run tauri build
+APPLE_SIGNING_IDENTITY="Apple Development" bun run tauri build
 cp -R src-tauri/target/release/bundle/macos/Muse.app ~/Applications/
 open -g ~/Applications/Muse.app
 ```
+
+署名は手元の Apple Development 証明書で行います。ad-hoc 署名だとビルドのたびに署名が変わり、macOS の「書類フォルダへのアクセス」の許可がやり直しになります。許可されるまで、裏側のガジェットは `~/Documents` の中で止まったままになります。
 
 `~/Applications` などに置いた .app を起動すると、ログイン時の起動が `~/Library/LaunchAgents/Muse.plist` に登録されます。`target/` の中から起動したときは登録しません。
 
@@ -66,4 +68,5 @@ open -g ~/Applications/Muse.app
 確認用のスクリプトが2つあります。
 
 - `scripts/gadget-state.sh` は、動いているガジェットの GET /state を出します。
+- `~/Library/Application Support/jp.konaito.muse-notch/ui-events.log` には、ホバー、キーウィンドウ、形の切り替えの時刻だけが残ります。中身は残しません。
 - `swift scripts/notch-window.swift` は、ノッチの位置と Muse の窓の layer と位置を並べて出します。画面収録の権限は要りません。
