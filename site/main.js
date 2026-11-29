@@ -96,6 +96,8 @@
   const statusText = document.getElementById("notch-status-text");
   const peekText = document.getElementById("notch-peek");
   const canHover = window.matchMedia("(hover: hover)").matches;
+  // With reduced motion, demos show one still state instead of looping.
+  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   let status = "idle";
   let peekKey = "";
@@ -161,6 +163,11 @@
         status = "unread";
         break;
       case "caption": {
+        if (reduceMotion) {
+          peekKey = "peekCaption";
+          setState("peek");
+          break;
+        }
         const loop = () => {
           peekKey = "peekCaption";
           setState("peek");
@@ -175,6 +182,11 @@
         break;
       }
       case "thinking": {
+        if (reduceMotion) {
+          setState("closed");
+          status = "approval";
+          break;
+        }
         const steps = ["thinking", "approval", "idle"];
         let i = 0;
         const loop = () => {
@@ -244,6 +256,7 @@
     for (const f of features) observer.observe(f);
 
     // On arrival, peek once the way the app does when it starts.
+    if (reduceMotion) return;
     later(900, () => {
       if (userOpen || activeDemo) return;
       peekKey = "peekIdle";
