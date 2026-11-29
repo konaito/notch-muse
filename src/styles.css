@@ -263,7 +263,7 @@ body {
 }
 
 /* Live-activity line under the notch while collapsed. */
-.peek {
+.peek-line {
   flex: none;
   height: 0;
   overflow: hidden;
@@ -272,7 +272,7 @@ body {
   transition: opacity 180ms ease;
 }
 
-#island.peek .peek {
+#island.peek .peek-line {
   flex: 1;
   height: auto;
   opacity: 1;
