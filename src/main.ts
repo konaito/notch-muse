@@ -331,6 +331,8 @@ thread.addEventListener("click", (event) => {
 
 const avatarImg = document.createElement("img");
 avatarImg.alt = "";
+// Until an avatar arrives, the gradient behind shows; an empty <img> would draw a broken frame.
+avatarImg.hidden = true;
 const avatarVideo = document.createElement("video");
 avatarVideo.muted = true;
 avatarVideo.loop = true;
