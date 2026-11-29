@@ -9,14 +9,14 @@
   const STORAGE_KEY = "notchmuse-lang";
   const META = {
     en: {
-      title: "NotchMuse — Let Muse live in your Mac’s notch (unofficial, open source)",
+      title: "NotchMuse — Muse, closer to you than Siri (unofficial, open source)",
       description:
-        "NotchMuse is an unofficial, open-source macOS app that lets Muse live in your MacBook’s notch. Not affiliated with Meta. Only the source is published; you build it on your own Mac.",
+        "Muse, closer to you than Siri. NotchMuse is an unofficial, open-source app that lets Muse, the AI agent, live in your Mac’s notch. Not affiliated with Meta. Only the source is published; you build it on your own Mac.",
     },
     ja: {
-      title: "NotchMuse｜Mac のノッチに、Muse を住ませよう（非公式・オープンソース）",
+      title: "NotchMuse｜Muse を、Siri よりもあなたのそばに（非公式・オープンソース）",
       description:
-        "NotchMuse は、Muse を MacBook のノッチに住ませる非公式・オープンソースの macOS アプリです。Meta とは無関係です。ソースを公開していて、各自の Mac でビルドして使います。",
+        "Muse を、Siri よりもあなたのそばに。NotchMuse は、Mac のノッチに AI エージェントの Muse を住ませる、非公式・オープンソースのアプリです。Meta とは無関係です。ソースを公開していて、各自の Mac でビルドして使います。",
     },
   };
 
