@@ -449,7 +449,8 @@ pub fn watch(on_change: impl Fn(Kind) + Send + 'static) {
     let Some(dir) = durable_dir() else { return };
     // Nobody sets the flag: the watcher lives as long as the app.
     let stop = Arc::new(AtomicBool::new(false));
-    spawn_watch(dir, WATCH_INTERVAL, stop, on_change);
+    // If the thread cannot be created, there is simply no watching.
+    let _ = spawn_watch(dir, WATCH_INTERVAL, stop, on_change);
 }
 
 type Stamp = Option<(SystemTime, u64)>;
@@ -464,11 +465,12 @@ fn spawn_watch(
     interval: Duration,
     stop: Arc<AtomicBool>,
     on_change: impl Fn(Kind) + Send + 'static,
-) -> std::thread::JoinHandle<()> {
+) -> Option<std::thread::JoinHandle<()>> {
+    // Snapshot before spawning so a change right after `watch` returns is seen.
+    let mut last: Vec<Stamp> = Kind::ALL.iter().map(|k| stamp(&dir.join(k.file()))).collect();
     std::thread::Builder::new()
         .name("endo-watch".into())
         .spawn(move || {
-            let mut last: Vec<Stamp> = Kind::ALL.iter().map(|k| stamp(&dir.join(k.file()))).collect();
             while !stop.load(Ordering::Relaxed) {
                 std::thread::sleep(interval);
                 if stop.load(Ordering::Relaxed) {
@@ -483,7 +485,7 @@ fn spawn_watch(
                 }
             }
         })
-        .expect("spawn endo-watch thread")
+        .ok()
 }
 
 // ---------------------------------------------------------------- tests
@@ -691,7 +693,8 @@ mod tests {
         let sink = Arc::clone(&seen);
         let h = spawn_watch(d.clone(), Duration::from_millis(30), Arc::clone(&stop), move |k| {
             sink.lock().unwrap().push(k)
-        });
+        })
+        .unwrap();
         std::thread::sleep(Duration::from_millis(100));
         assert!(seen.lock().unwrap().is_empty(), "no event for the initial state");
 
@@ -712,7 +715,7 @@ mod tests {
     fn watch_survives_missing_dir() {
         let d = tmpdir("watch-missing").join("does-not-exist");
         let stop = Arc::new(AtomicBool::new(false));
-        let h = spawn_watch(d.clone(), Duration::from_millis(20), Arc::clone(&stop), |_| {});
+        let h = spawn_watch(d.clone(), Duration::from_millis(20), Arc::clone(&stop), |_| {}).unwrap();
         std::thread::sleep(Duration::from_millis(80));
         stop.store(true, Ordering::Relaxed);
         h.join().unwrap();
