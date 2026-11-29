@@ -1,7 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { newMdState, openableHref, renderMarkdown, type MdState } from "./markdown";
+import { runBench } from "./bench";
 
-type Message = {
+export type Message = {
   key: string;
   role: "you" | "muse";
   text: string;
@@ -11,161 +14,149 @@ type Message = {
   channel?: string | null;
 };
 
-type Snapshot = {
+type Shape = { w: number; h: number; radius: number; ear: number };
+export type Mode = "collapsed" | "peek" | "expanded";
+
+export type Snapshot = {
   backend: string;
-  state: Record<string, unknown> & { connection?: string; caption?: string; image_revision?: number };
+  state: Record<string, unknown> & { connection?: string; caption?: string };
   activity: string;
   messages: Message[];
   image: string | null;
+  avatar?: { kind: "image" | "video"; src: string } | null;
   geometry?: { notch_width: number; notch_height: number; has_notch: boolean };
-  dev?: { force?: string | null; bench?: string | null; render?: string | null };
+  dev?: { force?: string | null; bench?: string | null };
   hotkey?: string;
   hotkey_ok?: boolean;
+  mode?: Mode;
+  settle_ms?: { open: number; close: number };
+  shapes?: Record<Mode, Shape>;
 };
 
-type Mode = "collapsed" | "peek" | "expanded";
-
-const island = document.getElementById("island") as HTMLDivElement;
-const thread = island.querySelector(".thread") as HTMLDivElement;
+export const island = document.getElementById("island") as HTMLDivElement;
+export const thread = island.querySelector(".thread") as HTMLDivElement;
 const peekText = island.querySelector(".peek-text") as HTMLParagraphElement;
 const statusText = island.querySelector(".status-text") as HTMLSpanElement;
-const avatarImg = island.querySelector(".avatar img") as HTMLImageElement;
-const form = island.querySelector(".composer") as HTMLFormElement;
-const input = form.querySelector("input") as HTMLInputElement;
+const avatarBox = island.querySelector(".avatar") as HTMLSpanElement;
+export const form = island.querySelector(".composer") as HTMLFormElement;
+export const input = form.querySelector("input") as HTMLInputElement;
 const hotkeyChip = form.querySelector(".hotkey") as HTMLElement;
+const newMessages = island.querySelector(".new-messages") as HTMLButtonElement;
 
-const EAR_COLLAPSED = 8;
-const EAR_OPEN = 14;
 const PEEK_MS = 6500;
-const COLLAPSE_DELAY_MS = 450;
-const HOVER_OPEN_DELAY_MS = 90;
 
-/** Set in bench mode: never make the panel key, so measuring cannot take focus. */
-let benchMode = false;
-let notchW = 220;
-let notchH = 38;
-let mode: Mode = "collapsed";
-let forced: Mode | null = null;
-let hovering = false;
-let isKey = false;
-let snapshot: Snapshot | null = null;
+export const ui = {
+  mode: "collapsed" as Mode,
+  snapshot: null as Snapshot | null,
+  bench: false,
+  closeMs: 450,
+  /** True while the user is reading at the bottom; false after they scroll up. */
+  following: true,
+};
+
 let lastSeenReply = "";
 let lastCaption: string | null = null;
 let lastImage: string | null = null;
 let peekTimer = 0;
-let collapseTimer = 0;
-let hoverTimer = 0;
-let frameTimer = 0;
-
-/** Spring curve as a CSS linear() easing (WebKit supports linear() since Safari 17.2). */
-function springEasing(stiffness = 260, damping = 22, mass = 1, samples = 40): { easing: string; ms: number } {
-  const w0 = Math.sqrt(stiffness / mass);
-  const zeta = damping / (2 * Math.sqrt(stiffness * mass));
-  const wd = w0 * Math.sqrt(Math.max(1 - zeta * zeta, 0.0001));
-  const at = (t: number) => 1 - Math.exp(-zeta * w0 * t) * (Math.cos(wd * t) + ((zeta * w0) / wd) * Math.sin(wd * t));
-  let end = 0.1;
-  while (end < 2 && Math.abs(1 - at(end)) > 0.002) end += 0.02;
-  const points = Array.from({ length: samples + 1 }, (_, i) => at((end * i) / samples).toFixed(4));
-  points[points.length - 1] = "1";
-  return { easing: `linear(${points.join(", ")})`, ms: Math.round(end * 1000) };
-}
-
-const spring = springEasing();
-document.documentElement.style.setProperty("--spring", spring.easing);
-document.documentElement.style.setProperty("--spring-duration", `${spring.ms}ms`);
-
-function sizeFor(m: Mode): { w: number; h: number; ear: number } {
-  switch (m) {
-    case "collapsed":
-      return { w: notchW + 2 * 44, h: notchH, ear: EAR_COLLAPSED };
-    case "peek":
-      return { w: notchW + 2 * 130, h: notchH + 58, ear: EAR_OPEN };
-    case "expanded":
-      return { w: Math.max(520, notchW + 2 * 150), h: 500, ear: EAR_OPEN };
-  }
-}
+let unread = false;
 
 // Not written in bench mode: the log is for reading the user's own hover and key use.
 const uiEvent = (name: string) => {
-  if (!benchMode) void invoke("ui_event", { name }).catch(() => {});
+  if (!ui.bench) void invoke("ui_event", { name }).catch(() => {});
 };
 
-function setMode(next: Mode) {
-  if (forced) next = forced;
-  if (next === mode && island.classList.contains(next)) return;
-  uiEvent(`mode:${next}`);
-  const prev = sizeFor(mode);
-  const size = sizeFor(next);
-  mode = next;
-  const frameW = size.w + 2 * size.ear;
-  const growing = size.w >= prev.w && size.h >= prev.h;
-  window.clearTimeout(frameTimer);
-  const apply = () => {
-    lastApplyAt = performance.now();
-    island.classList.remove("collapsed", "peek", "expanded");
-    island.classList.add(next);
-    const root = document.documentElement.style;
-    root.setProperty("--island-w", `${size.w}px`);
-    root.setProperty("--island-h", `${size.h}px`);
-    root.setProperty("--ear", `${size.ear}px`);
-  };
-  if (growing) {
-    // Grow the window first so the spring has room to overshoot.
-    void invoke("set_frame", { width: frameW, height: size.h + 24 }).then(() => requestAnimationFrame(apply));
-  } else {
-    apply();
-    // Shrink the window after the animation so nothing is clipped mid-spring.
-    frameTimer = window.setTimeout(() => {
-      if (mode === next) void invoke("set_frame", { width: frameW, height: size.h + (next === "collapsed" ? 0 : 24) });
-    }, spring.ms + 40);
-  }
-  if (next === "expanded") {
-    setUnread(false);
-    window.clearTimeout(peekTimer);
-    requestAnimationFrame(() => (thread.scrollTop = thread.scrollHeight));
+// ---------- Scrolling ----------
+
+const atBottom = () => thread.scrollHeight - thread.scrollTop - thread.clientHeight < 4;
+
+/** Jump to the newest message without animation. */
+export function pinBottom() {
+  thread.scrollTop = thread.scrollHeight;
+  ui.following = true;
+  newMessages.hidden = true;
+}
+
+thread.addEventListener("scroll", () => {
+  // Only the user moves the view while open; our own pins keep `following` true.
+  if (ui.mode !== "expanded") return;
+  ui.following = atBottom();
+  if (ui.following) newMessages.hidden = true;
+});
+
+newMessages.addEventListener("click", () => pinBottom());
+
+/** After content changed: stay at the bottom unless the user is reading older messages. */
+function afterContentChange(grew: boolean) {
+  if (ui.mode !== "expanded" || ui.following) {
+    pinBottom();
+  } else if (grew) {
+    newMessages.hidden = false;
   }
 }
 
-export let lastApplyAt = 0;
+// ---------- Mode ----------
+
+export function requestMode(mode: Mode) {
+  void invoke("set_mode", { mode });
+}
+
+function onMode(mode: Mode) {
+  const previous = ui.mode;
+  ui.mode = mode;
+  island.dataset.mode = mode;
+  uiEvent(`mode:${mode}`);
+  if (mode === "expanded") {
+    island.classList.remove("peeking");
+    window.clearTimeout(peekTimer);
+    setUnread(false);
+    // The thread was kept pinned while hidden, so the first visible frame is already at the bottom.
+    if (ui.following) pinBottom();
+  } else if (mode === "collapsed") {
+    // Once the close spring has hidden everything, reset to the newest message for next time.
+    window.setTimeout(() => {
+      if (ui.mode !== "collapsed") return;
+      island.classList.remove("peeking");
+      pinBottom();
+    }, previous === "expanded" ? ui.closeMs : 0);
+  }
+  renderStatus();
+}
 
 function open(focus: boolean) {
-  window.clearTimeout(collapseTimer);
-  setMode("expanded");
-  if (focus) {
-    if (!benchMode) void invoke("focus_panel");
-    setTimeout(() => input.focus(), 30);
-  }
+  requestMode("expanded");
+  if (focus && !ui.bench) void invoke("focus_panel");
+  if (focus) window.setTimeout(() => input.focus(), 30);
 }
 
 function close() {
   input.blur();
-  if (isKey) void invoke("release_panel");
-  setMode("collapsed");
+  void invoke("release_panel");
+  requestMode("collapsed");
 }
 
-function scheduleCollapse() {
-  window.clearTimeout(collapseTimer);
-  collapseTimer = window.setTimeout(() => {
-    if (hovering || isKey) return;
-    close();
-  }, COLLAPSE_DELAY_MS);
-}
-
-let unread = false;
 function setUnread(value: boolean) {
   unread = value;
   renderStatus();
 }
 
+/** Shows one line under the notch. The text is in place before the mask opens. */
 function peek(text: string) {
-  if (mode === "expanded") return;
+  if (ui.mode === "expanded") return;
   peekText.textContent = text;
-  setMode("peek");
+  island.classList.add("peeking");
+  // Two frames: let WebKit commit the text before the native mask reveals it.
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      if (ui.mode !== "expanded") requestMode("peek");
+    }),
+  );
   window.clearTimeout(peekTimer);
   peekTimer = window.setTimeout(() => {
-    if (mode === "peek" && !hovering) setMode("collapsed");
+    if (ui.mode === "peek") requestMode("collapsed");
   }, PEEK_MS);
 }
+
+// ---------- Status ----------
 
 function isThinking(s: Snapshot): boolean {
   if (s.activity) return true;
@@ -175,37 +166,36 @@ function isThinking(s: Snapshot): boolean {
   return last.status === "sending" || last.status === "sent";
 }
 
-function renderStatus() {
-  const s = snapshot;
-  let status = "connecting";
-  let label = "接続中";
-  if (!s) {
-    // keep defaults
-  } else if (s.backend === "another muse-mac is running") {
-    status = "offline";
-    label = "別の muse-mac が動いています";
-  } else if (s.backend === "gadget not installed") {
-    status = "offline";
-    label = "ガジェット未導入";
-  } else if (s.state.connection !== "connected") {
-    status = "connecting";
-    label = "接続中";
-  } else if (isThinking(s)) {
-    status = "thinking";
-    label = s.activity ? s.activity.slice(0, 24) : "考え中";
-  } else if (unread && mode !== "expanded") {
-    status = "unread";
-    label = "新着";
-  } else {
-    status = "idle";
-    label = "待機中";
-  }
-  island.dataset.status = status;
-  statusText.textContent = label;
+export type Status = "connecting" | "offline" | "thinking" | "unread" | "idle";
+
+export function statusOf(s: Snapshot | null): Status {
+  if (!s) return "connecting";
+  if (s.backend === "another muse-mac is running" || s.backend === "gadget not installed") return "offline";
+  if (s.state.connection !== "connected") return "connecting";
+  if (isThinking(s)) return "thinking";
+  if (unread && ui.mode !== "expanded") return "unread";
+  return "idle";
 }
 
-const rendered = new Map<string, { el: HTMLElement; body: HTMLElement; text: string; status: string }>();
+const LABELS: Record<Status, string> = { connecting: "接続中", offline: "停止中", thinking: "考え中", unread: "新着", idle: "待機中" };
+
+function renderStatus() {
+  const s = ui.snapshot;
+  const status = statusOf(s);
+  let label = LABELS[status];
+  if (s?.backend === "another muse-mac is running") label = "別の muse-mac が動いています";
+  if (s?.backend === "gadget not installed") label = "ガジェット未導入";
+  if (status === "thinking" && s?.activity) label = s.activity.slice(0, 24);
+  if (island.dataset.status !== status) island.dataset.status = status;
+  if (statusText.textContent !== label) statusText.textContent = label;
+}
+
+// ---------- Thread ----------
+
+type Rendered = { el: HTMLElement; body: HTMLElement; text: string; status: string; md: MdState | null };
+const rendered = new Map<string, Rendered>();
 let displayCard: HTMLElement | null = null;
+let displayKey = "";
 
 function messageElement(m: Message) {
   const el = document.createElement("div");
@@ -217,13 +207,15 @@ function messageElement(m: Message) {
     meta.textContent = "別の端末での会話";
     el.append(meta);
   }
-  const body = document.createElement("span");
+  const body = document.createElement("div");
+  if (m.role === "muse") body.className = "md";
   el.append(body);
   return { el, body };
 }
 
-function renderThread(s: Snapshot) {
-  const nearBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
+/** Updates the thread in place. Returns true if it grew. */
+function renderThread(s: Snapshot): boolean {
+  const before = thread.scrollHeight;
   const messages = s.messages.slice(-80);
   const empty = thread.querySelector(".empty");
   if (messages.length === 0) {
@@ -248,25 +240,13 @@ function renderThread(s: Snapshot) {
     let item = rendered.get(m.key);
     if (!item) {
       const { el, body } = messageElement(m);
-      item = { el, body, text: "", status: "" };
+      item = { el, body, text: "", status: "", md: m.role === "muse" ? newMdState() : null };
       rendered.set(m.key, item);
       thread.insertBefore(el, displayCard);
     }
-    if (item.text !== m.text) {
-      if (m.role === "muse" && m.text.startsWith(item.text) && item.text) {
-        const span = document.createElement("span");
-        span.className = "fresh";
-        span.textContent = m.text.slice(item.text.length);
-        item.body.append(span);
-      } else if (m.role === "muse" && m.status === "streaming") {
-        item.body.textContent = "";
-        const span = document.createElement("span");
-        span.className = "fresh";
-        span.textContent = m.text;
-        item.body.append(span);
-      } else {
-        item.body.textContent = m.text;
-      }
+    if (item.text !== m.text || item.status !== m.status) {
+      if (item.md) renderMarkdown(item.body, item.md, m.text, m.status !== "streaming");
+      else if (item.text !== m.text) item.body.textContent = m.text;
       item.text = m.text;
     }
     if (item.status !== m.status) {
@@ -275,11 +255,14 @@ function renderThread(s: Snapshot) {
     }
   }
   renderDisplayCard(s);
-  if (nearBottom) thread.scrollTop = thread.scrollHeight;
+  return thread.scrollHeight > before;
 }
 
 function renderDisplayCard(s: Snapshot) {
   const caption = typeof s.state.caption === "string" ? s.state.caption : "";
+  const key = `${caption}\u0000${s.image ?? ""}`;
+  if (key === displayKey) return;
+  displayKey = key;
   if (!caption && !s.image) {
     displayCard?.remove();
     displayCard = null;
@@ -288,7 +271,6 @@ function renderDisplayCard(s: Snapshot) {
   if (!displayCard) {
     displayCard = document.createElement("div");
     displayCard.className = "display-card";
-    thread.append(displayCard);
   }
   displayCard.replaceChildren();
   if (s.image) {
@@ -309,20 +291,62 @@ function renderDisplayCard(s: Snapshot) {
   thread.append(displayCard);
 }
 
-function apply(s: Snapshot) {
-  const first = snapshot === null;
-  snapshot = s;
+thread.addEventListener("click", (event) => {
+  const link = (event.target as HTMLElement).closest("a");
+  if (!link) return;
+  event.preventDefault();
+  const href = openableHref(link.getAttribute("href"));
+  if (href) void openUrl(href);
+});
+
+// ---------- Avatar ----------
+
+let avatarSrc = "";
+function renderAvatar(s: Snapshot) {
+  const avatar = s.avatar ?? (s.image ? { kind: "image" as const, src: s.image } : null);
+  const src = avatar ? `${avatar.kind}:${avatar.src}` : "";
+  if (src === avatarSrc) return;
+  avatarSrc = src;
+  avatarBox.replaceChildren();
+  if (!avatar) return;
+  if (avatar.kind === "video") {
+    const video = document.createElement("video");
+    video.src = avatar.src;
+    video.muted = true;
+    video.loop = true;
+    video.autoplay = true;
+    video.playsInline = true;
+    avatarBox.append(video);
+  } else {
+    const img = document.createElement("img");
+    img.src = avatar.src;
+    img.alt = "";
+    // Only Muse's own display images are ink-on-white; a real avatar keeps its colours.
+    if (!s.avatar) img.classList.add("ink");
+    avatarBox.append(img);
+  }
+}
+
+// ---------- Snapshot ----------
+
+export function apply(s: Snapshot) {
+  const first = ui.snapshot === null;
+  ui.snapshot = s;
+  const root = document.documentElement.style;
   if (s.geometry) {
-    notchW = s.geometry.notch_width;
-    notchH = s.geometry.notch_height;
-    document.documentElement.style.setProperty("--notch-w", `${notchW}px`);
-    document.documentElement.style.setProperty("--notch-h", `${notchH}px`);
+    root.setProperty("--notch-w", `${s.geometry.notch_width}px`);
+    root.setProperty("--notch-h", `${s.geometry.notch_height}px`);
   }
-  if (s.image) {
-    avatarImg.src = s.image;
-    avatarImg.hidden = false;
+  if (s.shapes) {
+    root.setProperty("--open-w", `${s.shapes.expanded.w}px`);
+    root.setProperty("--open-h", `${s.shapes.expanded.h}px`);
+    root.setProperty("--peek-w", `${s.shapes.peek.w}px`);
+    root.setProperty("--peek-h", `${s.shapes.peek.h}px`);
   }
-  renderThread(s);
+  if (s.settle_ms) ui.closeMs = s.settle_ms.close;
+  renderAvatar(s);
+  const grew = renderThread(s);
+  afterContentChange(grew);
 
   const lastReply = [...s.messages].reverse().find((m) => m.role === "muse" && m.status === "done" && m.text);
   const caption = typeof s.state.caption === "string" ? s.state.caption : "";
@@ -333,9 +357,9 @@ function apply(s: Snapshot) {
   } else {
     if (lastReply && lastReply.key !== lastSeenReply) {
       lastSeenReply = lastReply.key;
-      if (mode !== "expanded") {
+      if (ui.mode !== "expanded") {
         if (lastReply.mine !== false) setUnread(true);
-        peek(lastReply.text);
+        peek(lastReply.text.replace(/[#*_`>|[\]]/g, "").trim());
       }
     }
     if (caption && caption !== lastCaption) peek(caption);
@@ -346,16 +370,22 @@ function apply(s: Snapshot) {
   renderStatus();
 }
 
+// ---------- Input ----------
+
+let benchSend: ((text: string) => void) | null = null;
+export const setBenchSend = (fn: (text: string) => void) => (benchSend = fn);
+
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   const text = input.value.trim();
   if (!text) return;
   input.value = "";
+  pinBottom();
+  if (benchSend) {
+    benchSend(text);
+    return;
+  }
   try {
-    if (benchMode) {
-      benchSend(text);
-      return;
-    }
     await invoke("send_chat", { text });
     uiEvent("send:ok");
   } catch (error) {
@@ -370,12 +400,9 @@ input.addEventListener("keydown", (event) => {
   if (event.key === "Escape") close();
 });
 
-island.addEventListener("mousedown", () => {
-  if (mode !== "expanded") open(true);
-});
-
-form.addEventListener("mousedown", () => {
-  void invoke("focus_panel");
+island.addEventListener("mousedown", (event) => {
+  if (ui.mode !== "expanded") open(true);
+  else if ((event.target as HTMLElement).closest(".composer")) void invoke("focus_panel");
 });
 
 async function main() {
@@ -387,164 +414,23 @@ async function main() {
     .replace("Super", "⌘")
     .replace(/\+/g, "");
   if (s.hotkey_ok === false) hotkeyChip.title = "このホットキーは別のアプリが使っています";
-  island.dataset.hotkey = s.hotkey_ok ? "ok" : "taken";
-  const force = s.dev?.force;
-  if (force === "expanded" || force === "peek") forced = force;
+  ui.bench = Boolean(s.dev?.bench);
   apply(s);
-  setMode(forced ?? "collapsed");
-  if (forced === "peek") peekText.textContent = "Muse はこの Mac に住んでいます";
-
-  await listen<Snapshot>("muse://update", (event) => apply({ ...snapshot, ...event.payload } as Snapshot));
-  await listen<boolean>("notch://hover", (event) => {
-    hovering = event.payload;
-    uiEvent(hovering ? "hover:in" : "hover:out");
-    window.clearTimeout(hoverTimer);
-    if (hovering) {
-      window.clearTimeout(collapseTimer);
-      hoverTimer = window.setTimeout(() => hovering && open(false), HOVER_OPEN_DELAY_MS);
-    } else if (mode !== "collapsed") {
-      scheduleCollapse();
-    }
-  });
-  await listen<boolean>("notch://key", (event) => {
-    isKey = event.payload;
-    uiEvent(isKey ? "key:in" : "key:out");
-    if (!isKey && !hovering && mode === "expanded") scheduleCollapse();
-  });
-  await listen("notch://hotkey", () => {
-    uiEvent("hotkey");
-    if (mode === "expanded" && isKey) close();
-    else open(true);
-  });
-}
-
-// ---------- Bench mode (MUSE_NOTCH_BENCH=<label>) ----------
-// Scripted, mouse-free measurements of requestAnimationFrame intervals while
-// the real panel animates. Results go to <app data>/bench/<label>-<ms>.json.
-
-let benchSeq = 0;
-function benchSend(text: string) {
-  if (!snapshot) return;
-  benchSeq += 1;
-  const at = Date.now();
-  apply({ ...snapshot, messages: [...snapshot.messages, { key: `bench:${benchSeq}`, role: "you", text, status: "sent", at }] });
-}
-
-function benchStreamChunk(key: string, text: string, done: boolean) {
-  if (!snapshot) return;
-  const others = snapshot.messages.filter((m) => m.key !== key);
-  apply({ ...snapshot, activity: done ? "" : "考え中", messages: [...others, { key, role: "muse", text, status: done ? "done" : "streaming", at: Date.now(), mine: true }] });
-}
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-function recordFrames(ms: number): Promise<number[]> {
-  return new Promise((resolve) => {
-    const stamps: number[] = [];
-    const start = performance.now();
-    const tick = (t: number) => {
-      stamps.push(t);
-      if (t - start < ms) requestAnimationFrame(tick);
-      else resolve(stamps);
-    };
-    requestAnimationFrame(tick);
-  });
-}
-
-type Run = { intervals: number[]; latency_ms?: number | null; focus_ms?: number | null };
-
-async function measure(trigger: () => void | Promise<void>, ms: number, opts: { waitFocus?: boolean } = {}): Promise<Run> {
-  const t0 = performance.now();
-  const before = lastApplyAt;
-  let focusAt: number | null = null;
-  const onFocus = () => (focusAt = performance.now());
-  if (opts.waitFocus) input.addEventListener("focus", onFocus, { once: true });
-  const framesP = recordFrames(ms);
-  await trigger();
-  const stamps = await framesP;
-  const intervals = stamps.slice(1).map((t, i) => t - stamps[i]);
-  // First frame drawn after the island's class changed: when motion starts.
-  const applied = lastApplyAt !== before ? lastApplyAt : null;
-  const firstFrame = applied === null ? null : stamps.find((t) => t >= applied) ?? null;
-  input.removeEventListener("focus", onFocus);
-  return {
-    intervals,
-    latency_ms: firstFrame === null ? null : firstFrame - t0,
-    focus_ms: opts.waitFocus ? (focusAt === null ? null : focusAt - t0) : undefined,
-  };
-}
-
-async function runBench(label: string, runs = 5) {
-  benchMode = true;
-  forced = null;
-  const ops: Record<string, Run[]> = { open: [], close: [], hover: [], hotkey: [], send: [], stream: [] };
-  const settle = async () => {
-    close();
-    await sleep(900);
-  };
-  await sleep(1500);
-  for (let run = 0; run < runs; run++) {
-    await settle();
-    // Windows cover the motion only: after it ends WebKit stops drawing and
-    // throttles rAF (visually idle), which would count frames nobody sees.
-    const motion = spring.ms + 120;
-    ops.open.push(await measure(() => open(false), motion));
-    await sleep(300);
-    ops.close.push(await measure(() => close(), motion));
-    await sleep(400);
-    ops.hover.push(await measure(() => invoke("bench_emit", { event: "hover_in" }), motion + HOVER_OPEN_DELAY_MS));
-    await invoke("bench_emit", { event: "hover_out" });
-    await sleep(1200);
-    await settle();
-    ops.hotkey.push(await measure(() => invoke("bench_emit", { event: "hotkey" }), motion, { waitFocus: true }));
-    await settle();
-    open(false);
-    await sleep(900);
-    ops.send.push(
-      await measure(() => {
-        input.value = `計測 ${run}`;
-        form.requestSubmit();
-      }, 400),
-    );
-    const key = `bench-reply:${run}`;
-    const reply = "はい、届いています。ノッチの中で返事が流れてくる様子を測っています。もう少し続きます。これで最後です。";
-    ops.stream.push(
-      await measure(async () => {
-        for (let i = 1; i <= 6; i++) {
-          benchStreamChunk(key, reply.slice(0, Math.ceil((reply.length * i) / 6)), i === 6);
-          await sleep(400);
-        }
-      }, 2600),
-    );
+  pinBottom();
+  onMode(s.mode ?? "collapsed");
+  if (s.dev?.force === "peek") {
+    peekText.textContent = "Muse はこの Mac に住んでいます";
+    island.classList.add("peeking");
   }
-  await settle();
-  const refreshMs = 1000 / 120;
-  const pct = (xs: number[], p: number) => {
-    const s = [...xs].sort((a, b) => a - b);
-    return s.length ? s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))] : null;
-  };
-  const summary: Record<string, unknown> = {};
-  for (const [name, list] of Object.entries(ops)) {
-    const all = list.flatMap((r) => r.intervals);
-    summary[name] = {
-      runs: list.length,
-      frames: all.length,
-      p50_ms: pct(all, 50),
-      p95_ms: pct(all, 95),
-      max_ms: Math.max(...all),
-      dropped: all.filter((x) => x > refreshMs * 1.5).length,
-      missed_vsyncs: all.reduce((n, x) => n + Math.max(0, Math.round(x / refreshMs) - 1), 0),
-      latency_ms: list.map((r) => r.latency_ms ?? null),
-      focus_ms: list.some((r) => r.focus_ms !== undefined) ? list.map((r) => r.focus_ms ?? null) : undefined,
-      per_run_max_ms: list.map((r) => Math.max(...r.intervals)),
-    };
-  }
-  const renderCheck = await invoke("render_status").catch(() => null);
-  const body = JSON.stringify({ label, render_check: renderCheck, at: new Date().toISOString(), refresh_hz: 120, spring_ms: spring.ms, render: snapshot?.dev?.render ?? null, summary, raw: ops });
-  await invoke("bench_done", { label, body });
+
+  await listen<Snapshot>("muse://update", (event) => apply({ ...ui.snapshot, ...event.payload } as Snapshot));
+  await listen<Mode>("notch://mode", (event) => onMode(event.payload));
+  await listen<boolean>("notch://hover", (event) => uiEvent(event.payload ? "hover:in" : "hover:out"));
+  await listen<boolean>("notch://key", (event) => uiEvent(event.payload ? "key:in" : "key:out"));
+  await listen("notch://hotkey", () => uiEvent("hotkey"));
+  await listen("notch://focus-input", () => window.setTimeout(() => input.focus(), 30));
+
+  if (s.dev?.bench) void runBench(s.dev.bench);
 }
 
-void main().then(() => {
-  const label = snapshot?.dev?.bench;
-  if (label) void runBench(label);
-});
+void main();

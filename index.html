@@ -7,23 +7,21 @@
     <script type="module" src="/src/main.ts" defer></script>
   </head>
   <body>
-    <div id="island" class="collapsed" data-status="connecting">
-      <span class="ear left" aria-hidden="true"></span>
-      <span class="ear right" aria-hidden="true"></span>
+    <!--
+      Laid out at the open size at all times. A native CoreAnimation mask on the
+      web view decides how much is visible (collapsed, peek, expanded).
+    -->
+    <div id="island" data-mode="collapsed" data-status="connecting">
       <header class="top">
-        <div class="wing left">
-          <span class="avatar"><img alt="" hidden /></span>
-          <span class="name">Muse</span>
-        </div>
-        <div class="camera" aria-hidden="true"></div>
-        <div class="wing right">
-          <span class="status-text"></span>
-          <span class="status" aria-hidden="true"><i></i><i></i><i></i></span>
-        </div>
+        <span class="name">Muse</span>
+        <span class="avatar"><img alt="" hidden /></span>
+        <span class="status" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="status-text"></span>
       </header>
       <section class="peek-line" aria-live="polite"><p class="peek-text"></p></section>
       <section class="body">
         <div class="thread" role="log"></div>
+        <button class="new-messages" type="button" hidden>新しいメッセージ</button>
       </section>
       <form class="composer" autocomplete="off">
         <input name="text" maxlength="2000" placeholder="Muse に話しかける" spellcheck="false" />
