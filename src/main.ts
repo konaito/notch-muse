@@ -3,6 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { newMdState, openableHref, renderMarkdown, type MdState } from "./markdown";
 import { runBench } from "./bench";
+import { renderSetup, toggleSettings, type Settings, type Setup } from "./setup";
+import { errorText, has, setLang, t, type Key } from "./i18n";
 
 export type Message = {
   key: string;
@@ -22,6 +24,10 @@ export type Snapshot = {
   state: Record<string, unknown> & { connection?: string; caption?: string };
   activity: string;
   activity_at?: number;
+  /** Last agent.status activity_code, e.g. "online", "working", "waiting_for_subagents". */
+  activity_code?: string | null;
+  /** Pending approvals in the last approvals.snapshot. */
+  pending_approvals?: number | null;
   messages: Message[];
   image: string | null;
   avatar?: { kind: "image"; src: string } | null;
@@ -29,6 +35,11 @@ export type Snapshot = {
   videos?: Record<string, string>;
   geometry?: { notch_width: number; notch_height: number; has_notch: boolean };
   dev?: { force?: string | null; bench?: string | null };
+  /** macOS's first preferred language, e.g. "ja-JP" or "en-US". */
+  lang?: string;
+  setup?: Setup;
+  settings?: Settings;
+  links?: { sdk_tokens: string; sdk_terms: string };
   hotkey?: string;
   hotkey_ok?: boolean;
   mode?: Mode;
@@ -40,6 +51,7 @@ export const island = document.getElementById("island") as HTMLDivElement;
 export const thread = island.querySelector(".thread") as HTMLDivElement;
 const peekText = island.querySelector(".peek-text") as HTMLParagraphElement;
 const statusText = island.querySelector(".status-text") as HTMLSpanElement;
+const statusMark = island.querySelector(".status") as HTMLSpanElement;
 const avatarBox = island.querySelector(".avatar") as HTMLSpanElement;
 export const form = island.querySelector(".composer") as HTMLFormElement;
 export const input = form.querySelector("input") as HTMLInputElement;
@@ -83,7 +95,10 @@ thread.addEventListener("scroll", () => {
   // Only the user moves the view while open; our own pins keep `following` true.
   if (ui.mode !== "expanded") return;
   ui.following = atBottom();
-  if (ui.following) newMessages.hidden = true;
+  if (ui.following) {
+    newMessages.hidden = true;
+    if (unread) setUnread(false);
+  }
 });
 
 newMessages.addEventListener("click", () => pinBottom());
@@ -171,7 +186,9 @@ function isThinking(s: Snapshot): boolean {
   const now = Date.now();
   let until = 0;
   let thinking = false;
-  if (s.activity && s.activity_at && now - s.activity_at < ACTIVITY_FRESH_MS) {
+  // An agent.status that says idle ("online") is news, not work.
+  const idleCode = s.activity_code != null && IDLE_CODES.has(s.activity_code);
+  if (s.activity && s.activity_at && now - s.activity_at < ACTIVITY_FRESH_MS && !idleCode) {
     thinking = true;
     until = s.activity_at + ACTIVITY_FRESH_MS;
   }
@@ -187,26 +204,68 @@ function isThinking(s: Snapshot): boolean {
   return thinking;
 }
 
-export type Status = "connecting" | "offline" | "thinking" | "unread" | "idle";
+export type Status = "connecting" | "offline" | "approval" | "thinking" | "unread" | "idle";
+
+/**
+ * The right side of the notch normally says what Muse is doing, from the
+ * agent.status activity_code. Codes are the official app's and the SDK's;
+ * idle ones (none, online, idle) are not work.
+ */
+/** A known activity code's label key, e.g. "activity.waiting_for_subagents". */
+const activityKey = (code: string): Key | null => (has(`activity.${code}`) ? (`activity.${code}` as Key) : null);
+const IDLE_CODES = new Set(["", "online", "idle"]);
+/** Codes that mean "not working" without being idle. */
+const STILL_CODES = new Set(["needs_approval", "waiting_for_user", "out_of_credits", "paused", "disconnected", "connection_error", "resetting"]);
+
+const pendingApprovals = (s: Snapshot | null) => (s && s.state.connection === "connected" ? s.pending_approvals ?? 0 : 0);
+
+/** Once connected in this launch, a lost connection reads "再接続中". */
+let everConnected = false;
 
 export function statusOf(s: Snapshot | null): Status {
   if (!s) return "connecting";
   if (s.backend === "another muse-mac is running" || s.backend === "gadget not installed") return "offline";
+  if (s.setup && s.setup.phase !== "none" && s.setup.phase !== "pairing") return "offline";
   if (s.state.connection !== "connected") return "connecting";
+  // Approvals outrank unread; both outrank the activity.
+  if (pendingApprovals(s) > 0) return "approval";
+  if (unread) return "unread";
+  const code = s.activity_code ?? "";
+  if (code && !IDLE_CODES.has(code) && !STILL_CODES.has(code)) return "thinking";
   if (isThinking(s)) return "thinking";
-  if (unread && ui.mode !== "expanded") return "unread";
   return "idle";
 }
 
-const LABELS: Record<Status, string> = { connecting: "接続中", offline: "停止中", thinking: "考え中", unread: "新着", idle: "待機中" };
+const LABELS: Record<Status, Key> = {
+  connecting: "status.connecting",
+  offline: "status.offline",
+  approval: "status.approvals",
+  thinking: "status.thinking",
+  unread: "status.unread",
+  idle: "status.idle",
+};
 
 function renderStatus() {
   const s = ui.snapshot;
   const status = statusOf(s);
-  let label = LABELS[status];
-  if (s?.backend === "another muse-mac is running") label = "別の muse-mac が動いています";
-  if (s?.backend === "gadget not installed") label = "ガジェット未導入";
-  if (status === "thinking" && s?.activity) label = s.activity.slice(0, 24);
+  let label = t(LABELS[status]);
+  if (s?.backend === "another muse-mac is running") label = t("status.otherGadget");
+  if (s?.backend === "gadget not installed") label = t("status.notInstalled");
+  if (s?.setup && (s.setup.phase === "token" || s.setup.phase === "disclose")) label = t("status.notConnected");
+  if (s?.setup?.phase === "pairing") label = t("status.pairing");
+  if (status === "connecting" && s?.setup?.phase === "none" && everConnected) label = t("status.reconnecting");
+  const code = s?.activity_code ?? "";
+  const known = code ? activityKey(code) : null;
+  // The label follows the code only when it agrees with the mark (an idle code while
+  // a sent turn awaits its reply keeps "Thinking").
+  const codeBusy = !!code && !IDLE_CODES.has(code) && !STILL_CODES.has(code);
+  if (known && ((status === "idle" && !codeBusy) || (status === "thinking" && codeBusy))) label = t(known);
+  else if (status === "thinking" && codeBusy && s?.activity) label = s.activity.slice(0, 24);
+  if (status === "approval") label = t("status.approvals", { n: pendingApprovals(s) });
+  statusText.classList.toggle("actionable", status === "approval");
+  // The collapsed wing has room for the mark only: show the count there.
+  statusMark.dataset.count = status === "approval" ? String(Math.min(pendingApprovals(s), 99)) : "";
+  statusText.title = status === "approval" ? t("status.approvalsTitle") : label;
   if (island.dataset.status !== status) {
     island.dataset.status = status;
     uiEvent(`status:${status}`);
@@ -242,7 +301,7 @@ function renderThread(s: Snapshot): boolean {
     if (!empty) {
       const p = document.createElement("p");
       p.className = "empty";
-      p.textContent = "Muse はこの Mac に住んでいます。話しかけると、ここに返事が届きます。";
+      p.textContent = t("panel.empty");
       thread.append(p);
     }
   } else {
@@ -302,16 +361,16 @@ function renderDisplayCard(s: Snapshot) {
   if (s.image) {
     const img = document.createElement("img");
     img.src = s.image;
-    img.alt = "Muse の表示";
+    img.alt = t("panel.displayAlt");
     displayCard.append(img);
   }
   const text = document.createElement("div");
   const label = document.createElement("span");
   label.className = "label";
-  label.textContent = "NotchMuse の表示";
+  label.textContent = t("panel.displayLabel");
   const cap = document.createElement("div");
   cap.className = "caption";
-  cap.textContent = caption || "画像";
+  cap.textContent = caption || t("panel.displayImage");
   text.append(label, cap);
   displayCard.append(text);
   thread.append(displayCard);
@@ -387,6 +446,8 @@ export function apply(s: Snapshot) {
     root.setProperty("--peek-h", `${s.shapes.peek.h}px`);
   }
   if (s.settle_ms) ui.closeMs = s.settle_ms.close;
+  if (s.state.connection === "connected") everConnected = true;
+  renderSetup(s);
   const grew = renderThread(s);
   afterContentChange(grew);
 
@@ -399,13 +460,13 @@ export function apply(s: Snapshot) {
   } else {
     if (lastReply && lastReply.key !== lastSeenReply) {
       lastSeenReply = lastReply.key;
-      if (ui.mode !== "expanded") {
-        if (lastReply.mine !== false) setUnread(true);
-        peek(lastReply.text.replace(/[#*_`>|[\]]/g, "").trim());
-      }
+      // Unread marks replies that reached another device and have not been seen here.
+      const seenNow = ui.mode === "expanded" && ui.following;
+      if (lastReply.mine !== true && !seenNow) setUnread(true);
+      if (ui.mode !== "expanded") peek(lastReply.text.replace(/[#*_`>|[\]]/g, "").trim());
     }
     if (caption && caption !== lastCaption) peek(caption);
-    if (s.image && s.image !== lastImage && !caption) peek("Muse が表示を更新しました");
+    if (s.image && s.image !== lastImage && !caption) peek(t("peek.displayUpdated"));
     lastCaption = caption;
     lastImage = s.image;
   }
@@ -422,6 +483,7 @@ form.addEventListener("submit", async (event) => {
   const text = input.value.trim();
   if (!text) return;
   input.value = "";
+  updateKeyHint();
   pinBottom();
   if (benchSend) {
     benchSend(text);
@@ -433,35 +495,128 @@ form.addEventListener("submit", async (event) => {
   } catch (error) {
     uiEvent("send:error");
     input.value = text;
-    input.placeholder = String(error);
-    setTimeout(() => (input.placeholder = "Muse に話しかける"), 3000);
+    updateKeyHint();
+    input.placeholder = errorText(error);
+    setTimeout(() => (input.placeholder = t("panel.placeholder")), 3000);
   }
+});
+
+// ---------- Key hint and IME ----------
+// Empty field: the hotkey that opens and closes. Once there is text: Return sends.
+// While an IME is composing, Return confirms the conversion instead of sending, so the
+// hint keeps what it showed before composition and the form does not submit.
+
+let composing = false;
+let hotkeyLabel = "";
+
+function setupKeyHint(hotkey: string) {
+  hotkeyLabel = hotkey;
+  const open = document.createElement("span");
+  open.className = "key-open";
+  open.textContent = hotkey;
+  const send = document.createElement("span");
+  send.className = "key-send";
+  send.textContent = "↩";
+  hotkeyChip.replaceChildren(open, send);
+  updateKeyHint();
+}
+
+export function updateKeyHint() {
+  if (composing) return;
+  const typing = input.value.trim().length > 0;
+  hotkeyChip.classList.toggle("typing", typing);
+  hotkeyChip.setAttribute("aria-label", typing ? t("panel.sendHint") : t("panel.hotkeyHint", { key: hotkeyLabel }));
+}
+
+input.addEventListener("input", updateKeyHint);
+input.addEventListener("compositionstart", () => (composing = true));
+input.addEventListener("compositionend", () => {
+  composing = false;
+  updateKeyHint();
 });
 
 input.addEventListener("keydown", (event) => {
   if (event.key === "Escape") close();
+  // WebKit reports the confirming Return as keyCode 229 (or isComposing): never a send.
+  if (event.key === "Enter" && (event.isComposing || event.keyCode === 229)) event.preventDefault();
 });
 
-island.addEventListener("mousedown", (event) => {
-  if (ui.mode !== "expanded") open(true);
-  else if ((event.target as HTMLElement).closest(".composer")) void invoke("focus_panel");
+// The avatar opens Muse itself (the official app, or the web); it does not open or close the panel.
+avatarBox.addEventListener("mousedown", (event) => event.stopPropagation());
+avatarBox.addEventListener("click", () => void invoke("open_muse").catch(() => {}));
+
+// With approvals pending, the right side opens Muse to answer them; approving
+// from here would need an API the Gadget SDK does not have.
+statusText.addEventListener("mousedown", (event) => {
+  if (island.dataset.status === "approval") event.stopPropagation();
 });
+statusText.addEventListener("click", () => {
+  if (island.dataset.status === "approval") void invoke("open_muse").catch(() => {});
+});
+
+const settingsButton = island.querySelector(".settings-button") as HTMLButtonElement;
+settingsButton.addEventListener("click", () => {
+  toggleSettings();
+  void invoke("focus_panel");
+});
+
+/** Where the caret should go after a click on the open panel. */
+function focusInput() {
+  if (island.dataset.sheet && island.dataset.sheet !== "none") return;
+  input.focus();
+  updateKeyHint();
+}
+
+island.addEventListener("mousedown", (event) => {
+  const target = event.target as HTMLElement;
+  if (ui.mode !== "expanded") {
+    open(true);
+    return;
+  }
+  // The panel becomes key without activating the app, so typing goes here and the
+  // app in front stays in front.
+  if (!ui.bench) void invoke("focus_panel");
+  // Controls keep their own focus; the conversation keeps a text selection (see mouseup).
+  if (target.closest("input, button, a, select, textarea, .sheet, .thread")) return;
+  event.preventDefault();
+  focusInput();
+});
+
+// A plain click in the conversation (no text selected) also goes to the input.
+thread.addEventListener("mouseup", (event) => {
+  if (ui.mode !== "expanded" || (event.target as HTMLElement).closest("a, button")) return;
+  if (!window.getSelection()?.toString()) focusInput();
+});
+
+/** Static texts in index.html, in the current language. */
+function localizeStatic() {
+  input.placeholder = t("panel.placeholder");
+  newMessages.textContent = t("panel.newMessages");
+  avatarBox.title = t("panel.openMuse");
+  avatarBox.setAttribute("aria-label", t("panel.openMuse"));
+  const gear = island.querySelector(".settings-button") as HTMLElement;
+  gear.title = t("panel.settings");
+  gear.setAttribute("aria-label", t("panel.settings"));
+}
 
 async function main() {
   const s = await invoke<Snapshot>("get_snapshot");
-  hotkeyChip.textContent = (s.hotkey ?? "")
+  setLang(s.lang);
+  localizeStatic();
+  const hotkey = (s.hotkey ?? "")
     .replace("Control", "⌃")
     .replace("Alt", "⌥")
     .replace("Shift", "⇧")
     .replace("Super", "⌘")
     .replace(/\+/g, "");
-  if (s.hotkey_ok === false) hotkeyChip.title = "このホットキーは別のアプリが使っています";
+  setupKeyHint(hotkey);
+  if (s.hotkey_ok === false) hotkeyChip.title = t("panel.hotkeyTaken");
   ui.bench = Boolean(s.dev?.bench);
   apply(s);
   pinBottom();
   onMode(s.mode ?? "collapsed");
   if (s.dev?.force === "peek") {
-    peekText.textContent = "Muse はこの Mac に住んでいます";
+    peekText.textContent = t("peek.idle");
     island.classList.add("peeking");
   }
 

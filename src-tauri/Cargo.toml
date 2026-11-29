@@ -29,12 +29,13 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 base64 = "0.22"
 libc = "0.2"
 signal-hook = "0.3"
+security-framework = "3"
 
 [target."cfg(target_os = \"macos\")".dependencies]
 tauri-nspanel = "2.1"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSScreen", "NSEvent", "NSWorkspace", "NSRunningApplication"] }
-objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString"] }
+objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString", "NSLocale", "NSArray"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
