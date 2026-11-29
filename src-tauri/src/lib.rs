@@ -1,0 +1,473 @@
+mod backend;
+mod endo;
+#[cfg(target_os = "macos")]
+mod island;
+mod notch;
+
+use backend::Backend;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, RunEvent};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+#[cfg(target_os = "macos")]
+use island::Mode;
+#[cfg(target_os = "macos")]
+use tauri_nspanel::{tauri_panel, CollectionBehavior, ManagerExt, PanelLevel, StyleMask, WebviewWindowExt};
+
+/// The global shortcut that opens Muse and focuses the input.
+pub const HOTKEY: &str = "Control+Alt+M";
+const LABEL: &str = "notch";
+
+#[cfg(target_os = "macos")]
+tauri_panel! {
+    panel!(NotchPanel {
+        config: {
+            can_become_main_window: false,
+            can_become_key_window: true,
+            becomes_key_only_if_needed: true,
+            is_floating_panel: true
+        }
+    })
+
+    panel_event!(NotchPanelEvents {
+        window_did_become_key(notification: &NSNotification) -> (),
+        window_did_resign_key(notification: &NSNotification) -> ()
+    })
+}
+
+/// Hover opens after this long over the island. Boring Notch waits 0.3s by
+/// default (minimumHoverDuration); shorter here so Muse feels at hand.
+const HOVER_OPEN: Duration = Duration::from_millis(120);
+/// Boring Notch closes 100ms after the cursor leaves.
+const LEAVE_CLOSE: Duration = Duration::from_millis(100);
+
+struct AppState {
+    backend: Arc<Backend>,
+    geometry: notch::Geometry,
+    dev: Value,
+    hotkey_ok: AtomicBool,
+    mode: Mutex<Mode>,
+    is_key: AtomicBool,
+    /// Dev/bench: mode pinned by MUSE_NOTCH_FORCE, or the bench driving it.
+    pinned: AtomicBool,
+    bench: bool,
+    /// Bench: milliseconds from a request to the native spring being committed.
+    native_latency: Mutex<Vec<f64>>,
+}
+
+/// Changes the island's mode: springs the native mask and tells the page.
+fn set_mode_now(app: &AppHandle, mode: Mode) {
+    let state = app.state::<AppState>();
+    let previous = {
+        let mut m = state.mode.lock().unwrap();
+        std::mem::replace(&mut *m, mode)
+    };
+    if previous == mode {
+        return;
+    }
+    let geometry = state.geometry;
+    let requested = Instant::now();
+    let opening = mode != Mode::Collapsed && (previous == Mode::Collapsed || mode == Mode::Expanded);
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        #[cfg(target_os = "macos")]
+        island::animate(island::shape(mode, geometry.notch_width, geometry.notch_height), opening);
+        let state = handle.state::<AppState>();
+        if state.bench {
+            state.native_latency.lock().unwrap().push(requested.elapsed().as_secs_f64() * 1000.0);
+        }
+    });
+    let _ = app.emit("notch://mode", mode);
+}
+
+fn toggle_from_hotkey(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let mode = *state.mode.lock().unwrap();
+    if mode == Mode::Expanded && state.is_key.load(Ordering::SeqCst) {
+        set_mode_now(app, Mode::Collapsed);
+        release_panel(app.clone());
+    } else {
+        set_mode_now(app, Mode::Expanded);
+        if !state.bench {
+            focus_panel(app.clone());
+        }
+        let _ = app.emit("notch://focus-input", ());
+    }
+}
+
+/// Watches the cursor: hover opens, leaving closes, and outside the visible
+/// island the window ignores the mouse so clicks reach the apps underneath.
+fn watch_cursor(app: AppHandle) {
+    std::thread::spawn(move || {
+        let state = app.state::<AppState>();
+        let g = state.geometry;
+        let (win_w, _) = island::window_size(g.notch_width);
+        let origin_x = g.center_x - win_w / 2.0;
+        let mut inside = false;
+        let mut changed_at = Instant::now();
+        let mut opened_this_hover = false;
+        let mut ignoring: Option<bool> = None;
+        loop {
+            let mode = *state.mode.lock().unwrap();
+            let (x, y, w, h) = island::visible_rect(mode, g.notch_width, g.notch_height);
+            // A little slack below the collapsed island, as Boring Notch pads its hover zone.
+            let pad = if mode == Mode::Collapsed { 6.0 } else { 0.0 };
+            let now_inside = island::cursor()
+                .map(|(cx, cy)| cx >= origin_x + x && cx <= origin_x + x + w && cy >= g.top_y + y && cy <= g.top_y + y + h + pad)
+                .unwrap_or(false);
+            if now_inside != inside {
+                inside = now_inside;
+                changed_at = Instant::now();
+                opened_this_hover = false;
+                let _ = app.emit("notch://hover", inside);
+            }
+            let ignore = !inside;
+            if ignoring != Some(ignore) {
+                ignoring = Some(ignore);
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    if let Some(window) = handle.get_webview_window(LABEL) {
+                        if let Ok(ns) = window.ns_window() {
+                            unsafe { island::set_ignores_mouse(ns as *mut objc2::runtime::AnyObject, ignore) };
+                        }
+                    }
+                });
+            }
+            if !state.pinned.load(Ordering::SeqCst) {
+                let held = changed_at.elapsed();
+                if inside && !opened_this_hover && mode != Mode::Expanded && held >= HOVER_OPEN {
+                    opened_this_hover = true;
+                    set_mode_now(&app, Mode::Expanded);
+                } else if !inside && mode == Mode::Expanded && held >= LEAVE_CLOSE && !state.is_key.load(Ordering::SeqCst) {
+                    set_mode_now(&app, Mode::Collapsed);
+                }
+            }
+            // 60Hz near the island, 10Hz when the cursor is far away.
+            let near = island::cursor()
+                .map(|(cx, cy)| (cx - g.center_x).abs() < win_w && cy < g.top_y + 600.0)
+                .unwrap_or(false);
+            std::thread::sleep(Duration::from_millis(if near || inside { 16 } else { 100 }));
+        }
+    });
+}
+
+/// Moves and resizes the panel so its top edge is centred on the notch.
+fn place(app: &AppHandle, geometry: notch::Geometry, width: f64, height: f64) -> Result<(), String> {
+    let window = app.get_webview_window(LABEL).ok_or("no notch window")?;
+    window.set_size(LogicalSize::new(width, height)).map_err(|e| e.to_string())?;
+    window
+        .set_position(LogicalPosition::new(geometry.center_x - width / 2.0, geometry.top_y))
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Appends `<ms> <event>` to ui-events.log: hover, key and mode changes only, no content.
+#[tauri::command]
+fn ui_event(name: String, app: AppHandle) {
+    const ALLOWED: &[&str] = &[
+        "hover:in", "hover:out", "key:in", "key:out", "hotkey",
+        "mode:collapsed", "mode:peek", "mode:expanded", "send:ok", "send:error",
+        "status:connecting", "status:offline", "status:thinking", "status:unread", "status:idle",
+    ];
+    if !ALLOWED.contains(&name.as_str()) {
+        return;
+    }
+    let Ok(dir) = app.path().app_data_dir() else { return };
+    let path = dir.join("ui-events.log");
+    if std::fs::metadata(&path).map(|m| m.len() > 256 * 1024).unwrap_or(false) {
+        let _ = std::fs::remove_file(&path);
+    }
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        use std::io::Write;
+        let _ = writeln!(f, "{ms} {name}");
+    }
+}
+
+/// Bench mode: runs the same paths a hover (after its delay) and the hotkey run.
+#[tauri::command]
+async fn bench_emit(event: String, app: AppHandle, state: tauri::State<'_, AppState>) -> Result<Value, String> {
+    if !state.bench {
+        return Err("bench mode is off".into());
+    }
+    match event.as_str() {
+        "hover_in" => {
+            std::thread::sleep(HOVER_OPEN);
+            set_mode_now(&app, Mode::Expanded)
+        }
+        "hover_out" => {
+            std::thread::sleep(LEAVE_CLOSE);
+            set_mode_now(&app, Mode::Collapsed)
+        }
+        "hotkey" => toggle_from_hotkey(&app),
+        "latency" => return Ok(json!(std::mem::take(&mut *state.native_latency.lock().unwrap()))),
+        _ => return Err("unknown bench event".into()),
+    }
+    Ok(Value::Null)
+}
+
+/// Bench mode: saves the results and quits.
+#[tauri::command]
+fn bench_done(label: String, body: String, app: AppHandle, state: tauri::State<AppState>) -> Result<(), String> {
+    if !state.bench {
+        return Err("bench mode is off".into());
+    }
+    if !label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err("bad label".into());
+    }
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("bench");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    std::fs::write(dir.join(format!("{label}-{ms}.json")), body).map_err(|e| e.to_string())?;
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_snapshot(state: tauri::State<AppState>) -> Value {
+    let mut snapshot = state.backend.snapshot();
+    snapshot["geometry"] = json!(state.geometry);
+    snapshot["dev"] = state.dev.clone();
+    snapshot["hotkey"] = json!(HOTKEY);
+    snapshot["hotkey_ok"] = json!(state.hotkey_ok.load(Ordering::SeqCst));
+    snapshot["mode"] = json!(*state.mode.lock().unwrap());
+    snapshot["settle_ms"] = json!({
+        "open": (island::settle_seconds(true) * 1000.0).round(),
+        "close": (island::settle_seconds(false) * 1000.0).round(),
+    });
+    snapshot["shapes"] = json!({
+        "collapsed": island::shape(Mode::Collapsed, state.geometry.notch_width, state.geometry.notch_height),
+        "peek": island::shape(Mode::Peek, state.geometry.notch_width, state.geometry.notch_height),
+        "expanded": island::shape(Mode::Expanded, state.geometry.notch_width, state.geometry.notch_height),
+    });
+    snapshot
+}
+
+#[tauri::command]
+fn send_chat(text: String, state: tauri::State<AppState>) -> Result<(), String> {
+    state.backend.send(&text)
+}
+
+/// The page asks for a mode: peek when a reply arrives, expanded on click, collapsed on Esc.
+#[tauri::command]
+fn set_mode(mode: String, app: AppHandle, state: tauri::State<AppState>) -> Result<(), String> {
+    let mode = Mode::parse(&mode).ok_or("unknown mode")?;
+    if state.pinned.load(Ordering::SeqCst) && !state.bench {
+        return Ok(());
+    }
+    set_mode_now(&app, mode);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_mode(state: tauri::State<AppState>) -> Mode {
+    *state.mode.lock().unwrap()
+}
+
+/// Makes the panel key so the input receives typing. The app itself is not activated.
+#[tauri::command]
+fn focus_panel(app: AppHandle) {
+    #[cfg(target_os = "macos")]
+    if let Ok(panel) = app.get_webview_panel(LABEL) {
+        panel.make_key_window();
+    }
+}
+
+#[tauri::command]
+fn release_panel(app: AppHandle) {
+    #[cfg(target_os = "macos")]
+    if let Ok(panel) = app.get_webview_panel(LABEL) {
+        panel.resign_key_window();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn make_panel(app: &AppHandle) {
+    let window = app.get_webview_window(LABEL).expect("notch window");
+    let panel = window.to_panel::<NotchPanel>().expect("convert notch window to panel");
+    // Above the menu bar, like the system's own notch overlays.
+    panel.set_level(PanelLevel::Custom(27).value());
+    panel
+        .add_style_mask(StyleMask::empty().nonactivating_panel().into())
+        .expect("non-activating panel");
+    panel.set_collection_behavior(
+        CollectionBehavior::new()
+            .can_join_all_spaces()
+            .stationary()
+            .full_screen_auxiliary()
+            .ignores_cycle()
+            .into(),
+    );
+    panel.set_hides_on_deactivate(false);
+    panel.set_works_when_modal(true);
+    panel.set_has_shadow(false);
+    panel.set_opaque(false);
+
+    let handler = NotchPanelEvents::new();
+    let h = app.clone();
+    handler.window_did_become_key(move |_| {
+        h.state::<AppState>().is_key.store(true, Ordering::SeqCst);
+        let _ = h.emit("notch://key", true);
+    });
+    let h = app.clone();
+    handler.window_did_resign_key(move |_| {
+        let state = h.state::<AppState>();
+        state.is_key.store(false, Ordering::SeqCst);
+        let _ = h.emit("notch://key", false);
+        // Clicking elsewhere closes the island, unless the cursor is still over it.
+        if !state.pinned.load(Ordering::SeqCst) && *state.mode.lock().unwrap() == Mode::Expanded {
+            let g = state.geometry;
+            let (win_w, _) = island::window_size(g.notch_width);
+            let (x, y, w, hh) = island::visible_rect(Mode::Expanded, g.notch_width, g.notch_height);
+            let ox = g.center_x - win_w / 2.0;
+            let over = island::cursor()
+                .map(|(cx, cy)| cx >= ox + x && cx <= ox + x + w && cy >= g.top_y + y && cy <= g.top_y + y + hh)
+                .unwrap_or(false);
+            if !over {
+                set_mode_now(&h, Mode::Collapsed);
+            }
+        }
+    });
+    panel.set_event_handler(Some(handler.as_ref()));
+
+    // Mask first, then show: the page is laid out at the open size and is black.
+    let state = app.state::<AppState>();
+    let initial = island::shape(*state.mode.lock().unwrap(), state.geometry.notch_width, state.geometry.notch_height);
+    let h = app.clone();
+    let _ = window.with_webview(move |webview| {
+        unsafe { island::install(webview.inner() as *mut objc2::runtime::AnyObject, initial) };
+        if let Ok(panel) = h.get_webview_panel(LABEL) {
+            // Show without making it key: launching must not take focus from the user.
+            panel.order_front_regardless();
+        }
+    });
+}
+
+
+fn gadget_dir() -> PathBuf {
+    std::env::var_os("MUSE_GADGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dirs_home().join("Documents/muse-gadget-macos"))
+}
+
+fn dirs_home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// Registers login launch only for an installed bundle, never a build directory.
+fn ensure_autostart(app: &AppHandle) {
+    use tauri_plugin_autostart::ManagerExt as _;
+    let Ok(exe) = std::env::current_exe() else { return };
+    let path = exe.to_string_lossy();
+    let installed = path.contains(".app/Contents/MacOS/") && !path.contains("/target/");
+    if installed {
+        let launcher = app.autolaunch();
+        if !launcher.is_enabled().unwrap_or(false) {
+            let _ = launcher.enable();
+        }
+    }
+}
+
+/// The app was first built as "Muse" (jp.konaito.muse-notch), a name that clashed
+/// with Meta's own Muse app. Carry the saved conversation and character over once.
+fn migrate_from_old_name(data_dir: &std::path::Path) {
+    let old = dirs_home().join("Library/Application Support/jp.konaito.muse-notch");
+    if !old.is_dir() || data_dir.join("history.json").exists() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(data_dir);
+    for name in ["history.json", "avatar.png"] {
+        let _ = std::fs::copy(old.join(name), data_dir.join(name));
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let app = tauri::Builder::default()
+        // Launching (also at login) must not take focus from the app the user is in.
+        .activate_ignoring_other_apps(false)
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            toggle_from_hotkey(app);
+        }))
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        let _ = app.emit("notch://hotkey", ());
+                        toggle_from_hotkey(app);
+                    }
+                })
+                .build(),
+        )
+        .invoke_handler(tauri::generate_handler![get_snapshot, send_chat, set_mode, get_mode, focus_panel, release_panel, ui_event, bench_emit, bench_done])
+        .setup(|app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            #[cfg(target_os = "macos")]
+            app.handle().plugin(tauri_nspanel::init())?;
+
+            let geometry = notch::read();
+            let data_dir = app.path().app_data_dir()?;
+            migrate_from_old_name(&data_dir);
+            let dev = json!({
+                "force": std::env::var("MUSE_NOTCH_FORCE").ok(),
+                "bench": std::env::var("MUSE_NOTCH_BENCH").ok(),
+            });
+            let backend = Backend::new(gadget_dir(), data_dir, std::env::var("MUSE_NOTCH_DEV_SEND").ok());
+            backend.start(app.handle().clone());
+            let forced = std::env::var("MUSE_NOTCH_FORCE").ok().and_then(|m| Mode::parse(&m));
+            let bench = std::env::var("MUSE_NOTCH_BENCH").is_ok();
+            app.manage(AppState {
+                backend,
+                geometry,
+                dev,
+                hotkey_ok: false.into(),
+                mode: Mutex::new(forced.unwrap_or(Mode::Collapsed)),
+                is_key: false.into(),
+                pinned: (forced.is_some() || bench).into(),
+                bench,
+                native_latency: Mutex::new(Vec::new()),
+            });
+
+            // One fixed size; the native mask changes what is visible.
+            let (win_w, win_h) = island::window_size(geometry.notch_width);
+            place(app.handle(), geometry, win_w, win_h)?;
+            #[cfg(target_os = "macos")]
+            make_panel(app.handle());
+            watch_cursor(app.handle().clone());
+
+            let hotkey_ok = app.global_shortcut().register(HOTKEY).is_ok();
+            app.state::<AppState>().hotkey_ok.store(hotkey_ok, Ordering::SeqCst);
+            // A small, content-free record of how this launch went, for checks without screenshots.
+            let launch = json!({ "at_ms": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0),
+                "hotkey": HOTKEY, "hotkey_ok": hotkey_ok, "geometry": geometry });
+            let _ = std::fs::write(app.path().app_data_dir()?.join("launch.json"), launch.to_string());
+            ensure_autostart(app.handle());
+
+            // Logout and `kill` send SIGTERM; exit through Tauri so the gadget is stopped too.
+            let handle = app.handle().clone();
+            let mut signals = signal_hook::iterator::Signals::new([signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT])?;
+            std::thread::spawn(move || {
+                if signals.forever().next().is_some() {
+                    handle.exit(0);
+                }
+            });
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building NotchMuse");
+
+    app.run(|handle, event| {
+        if let RunEvent::Exit = event {
+            if let Some(state) = handle.try_state::<AppState>() {
+                state.backend.shutdown();
+            }
+        }
+    });
+}

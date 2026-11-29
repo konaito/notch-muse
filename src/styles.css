@@ -1,0 +1,483 @@
+/*
+ * Notch tokens. The island is pure black so it merges with the camera
+ * housing, as Boring Notch and VoiceOS do. The display card follows the
+ * shared light tokens (ui-consistency references/tokens.md).
+ *
+ * Nothing here animates size or position: the native mask does the opening
+ * and closing. Remaining motion uses transform and opacity only, which
+ * WebKit hands to CoreAnimation.
+ */
+:root {
+  --notch-surface: #000000;
+  --notch-raised: #1c1c1f;
+  --notch-foreground: #fafafa;
+  --notch-muted-foreground: #8e8e96;
+  --notch-faint: #52525b;
+  --notch-online: #34c759;
+  --notch-offline: #71717b;
+  --notch-link: #8ab4ff;
+  --background: #ffffff;
+  --foreground: #09090b;
+  --muted-foreground: #71717b;
+  --border: #e4e4e7;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-bubble: 20px;
+
+  --text-sm: 14px;
+  --text-base: 16px;
+  --text-lg: 18px;
+
+  /* Set from Rust's geometry by main.ts. */
+  --notch-w: 220px;
+  --notch-h: 38px;
+  --open-w: 520px;
+  --open-h: 500px;
+  --peek-w: 480px;
+  --peek-h: 96px;
+
+  font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif;
+  font-size: var(--text-base);
+  color: var(--notch-foreground);
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  /* Black everywhere: the mask (including the concave ears) cuts the shape. */
+  background: var(--notch-surface);
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+
+#island {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: var(--open-w);
+  height: var(--open-h);
+  transform: translateX(-50%);
+}
+
+/* The row beside the camera housing; items sit in the collapsed wings. */
+.top {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: var(--notch-h);
+}
+
+.avatar {
+  position: absolute;
+  top: calc((var(--notch-h) - 22px) / 2);
+  left: calc(50% - var(--notch-w) / 2 - 33px);
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: radial-gradient(circle at 35% 30%, var(--notch-foreground), var(--notch-muted-foreground) 45%, var(--notch-faint) 75%);
+}
+
+.avatar img,
+.avatar video {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: var(--notch-surface);
+}
+
+/* Muse's display image arrives as black ink on white; show it light on the notch. */
+.avatar [hidden] {
+  display: none;
+}
+
+.avatar img.ink {
+  filter: invert(1);
+}
+
+#island[data-status="thinking"] .avatar {
+  animation: breathe 1.6s ease-in-out infinite;
+}
+
+@keyframes breathe {
+  50% {
+    transform: scale(0.86);
+  }
+}
+
+.name,
+.status-text {
+  position: absolute;
+  top: 0;
+  height: var(--notch-h);
+  line-height: var(--notch-h);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: calc(var(--open-w) / 2 - var(--notch-w) / 2 - 44px - 32px);
+}
+
+.name {
+  right: calc(50% + var(--notch-w) / 2 + 52px);
+  font-weight: 600;
+}
+
+.status-text {
+  left: calc(50% + var(--notch-w) / 2 + 52px);
+  color: var(--notch-muted-foreground);
+}
+
+/* Status mark in the right wing: a dot, three thinking bars, or an unread dot. */
+.status {
+  position: absolute;
+  top: calc((var(--notch-h) - 14px) / 2);
+  left: calc(50% + var(--notch-w) / 2 + 12px);
+  width: 20px;
+  height: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+}
+
+.status i {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--notch-faint);
+}
+
+.status i:nth-child(n + 2) {
+  display: none;
+}
+
+#island[data-status="idle"] .status i {
+  background: var(--notch-online);
+}
+
+#island[data-status="unread"] .status i {
+  width: 8px;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--notch-foreground);
+}
+
+#island[data-status="connecting"] .status i,
+#island[data-status="offline"] .status i {
+  background: var(--notch-offline);
+  animation: blink 1.4s ease-in-out infinite;
+}
+
+#island[data-status="thinking"] .status i {
+  display: block;
+  width: 3px;
+  height: 14px;
+  background: var(--notch-foreground);
+  animation: bar 0.9s ease-in-out infinite;
+}
+
+#island[data-status="thinking"] .status i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+#island[data-status="thinking"] .status i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes bar {
+  0%,
+  100% {
+    transform: scaleY(0.3);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* Live-activity line under the notch, shown by the peek mask. */
+.peek-line {
+  position: absolute;
+  top: var(--notch-h);
+  left: calc(50% - var(--peek-w) / 2);
+  width: var(--peek-w);
+  height: calc(var(--peek-h) - var(--notch-h));
+  padding: 0 var(--space-6);
+  visibility: hidden;
+}
+
+#island.peeking .peek-line {
+  visibility: visible;
+}
+
+.peek-text {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* Conversation. */
+.body {
+  position: absolute;
+  top: var(--notch-h);
+  left: 0;
+  right: 0;
+  bottom: 76px;
+}
+
+#island.peeking .body {
+  visibility: hidden;
+}
+
+.thread {
+  height: 100%;
+  overflow-y: auto;
+  overflow-anchor: none;
+  padding: var(--space-2) var(--space-6) var(--space-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  user-select: text;
+  -webkit-user-select: text;
+  scrollbar-width: none;
+}
+
+.thread::-webkit-scrollbar {
+  display: none;
+}
+
+.new-messages {
+  position: absolute;
+  left: 50%;
+  bottom: var(--space-2);
+  transform: translateX(-50%);
+  border: 0;
+  border-radius: var(--radius-bubble);
+  padding: var(--space-1) var(--space-3);
+  background: var(--notch-foreground);
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.empty {
+  margin: auto 0;
+  color: var(--notch-muted-foreground);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  text-align: center;
+}
+
+.msg.you {
+  align-self: stretch;
+  background: var(--notch-raised);
+  border-radius: var(--radius-bubble);
+  padding: var(--space-3) var(--space-4);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.msg.you.failed {
+  color: var(--notch-muted-foreground);
+}
+
+.msg.muse {
+  font-size: var(--text-lg);
+  line-height: 1.55;
+  font-weight: 500;
+  word-break: break-word;
+}
+
+/* Markdown inside Muse's replies. */
+.md > :first-child,
+.md > div > :first-child {
+  margin-top: 0;
+}
+
+.md p,
+.md ul,
+.md ol,
+.md pre,
+.md table,
+.md blockquote,
+.md h1,
+.md h2,
+.md h3 {
+  margin: 0 0 var(--space-2);
+}
+
+.md h1,
+.md h2,
+.md h3 {
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.md ul,
+.md ol {
+  padding-left: var(--space-6);
+}
+
+.md code {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: var(--text-sm);
+  background: var(--notch-raised);
+  border-radius: var(--radius-md);
+  padding: 0 var(--space-1);
+}
+
+.md pre {
+  background: var(--notch-raised);
+  border-radius: var(--radius-lg);
+  padding: var(--space-3);
+  overflow-x: auto;
+}
+
+.md pre code {
+  padding: 0;
+  background: none;
+}
+
+.md table {
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+
+.md th,
+.md td {
+  border-bottom: 1px solid var(--notch-faint);
+  padding: var(--space-1) var(--space-2);
+  text-align: left;
+}
+
+.md a {
+  color: var(--notch-link);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.md blockquote {
+  border-left: 2px solid var(--notch-faint);
+  padding-left: var(--space-3);
+  color: var(--notch-muted-foreground);
+}
+
+/* A block that has just been completed fades in (opacity is composited). */
+.fresh {
+  animation: arrive 360ms ease-out both;
+}
+
+@keyframes arrive {
+  from {
+    opacity: 0.35;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* What Muse put on this gadget's display: caption and image. */
+.display-card {
+  background: var(--background);
+  color: var(--foreground);
+  border-radius: var(--radius-bubble);
+  padding: var(--space-4);
+  display: flex;
+  gap: var(--space-4);
+  align-items: center;
+}
+
+.display-card img {
+  flex: none;
+  width: 72px;
+  height: 72px;
+  object-fit: contain;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+}
+
+.display-card .label {
+  display: block;
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+  margin-bottom: var(--space-1);
+}
+
+.display-card .caption {
+  font-size: var(--text-base);
+  font-weight: 600;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+/* Input at the bottom. */
+.composer {
+  position: absolute;
+  left: var(--space-4);
+  right: var(--space-4);
+  bottom: var(--space-4);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-bubble);
+  background: var(--notch-raised);
+}
+
+.composer input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--notch-foreground);
+  font: inherit;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+.composer input::placeholder {
+  color: var(--notch-muted-foreground);
+}
+
+.hotkey {
+  flex: none;
+  font: inherit;
+  font-size: var(--text-sm);
+  color: var(--notch-muted-foreground);
+  border: 1px solid var(--notch-faint);
+  border-radius: var(--radius-md);
+  padding: 0 var(--space-2);
+}

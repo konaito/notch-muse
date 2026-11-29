@@ -1,0 +1,476 @@
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { newMdState, openableHref, renderMarkdown, type MdState } from "./markdown";
+import { runBench } from "./bench";
+
+export type Message = {
+  key: string;
+  role: "you" | "muse";
+  text: string;
+  status: string;
+  at: number;
+  mine?: boolean | null;
+  channel?: string | null;
+};
+
+type Shape = { w: number; h: number; radius: number; ear: number };
+export type Mode = "collapsed" | "peek" | "expanded";
+
+export type Snapshot = {
+  backend: string;
+  state: Record<string, unknown> & { connection?: string; caption?: string };
+  activity: string;
+  activity_at?: number;
+  messages: Message[];
+  image: string | null;
+  avatar?: { kind: "image"; src: string } | null;
+  /** Muse's state videos from the official app (HatchIdle, HatchWorking, ...), as file paths. */
+  videos?: Record<string, string>;
+  geometry?: { notch_width: number; notch_height: number; has_notch: boolean };
+  dev?: { force?: string | null; bench?: string | null };
+  hotkey?: string;
+  hotkey_ok?: boolean;
+  mode?: Mode;
+  settle_ms?: { open: number; close: number };
+  shapes?: Record<Mode, Shape>;
+};
+
+export const island = document.getElementById("island") as HTMLDivElement;
+export const thread = island.querySelector(".thread") as HTMLDivElement;
+const peekText = island.querySelector(".peek-text") as HTMLParagraphElement;
+const statusText = island.querySelector(".status-text") as HTMLSpanElement;
+const avatarBox = island.querySelector(".avatar") as HTMLSpanElement;
+export const form = island.querySelector(".composer") as HTMLFormElement;
+export const input = form.querySelector("input") as HTMLInputElement;
+const hotkeyChip = form.querySelector(".hotkey") as HTMLElement;
+const newMessages = island.querySelector(".new-messages") as HTMLButtonElement;
+
+const PEEK_MS = 6500;
+
+export const ui = {
+  mode: "collapsed" as Mode,
+  snapshot: null as Snapshot | null,
+  bench: false,
+  closeMs: 450,
+  /** True while the user is reading at the bottom; false after they scroll up. */
+  following: true,
+};
+
+let lastSeenReply = "";
+let lastCaption: string | null = null;
+let lastImage: string | null = null;
+let peekTimer = 0;
+let unread = false;
+
+// Not written in bench mode: the log is for reading the user's own hover and key use.
+const uiEvent = (name: string) => {
+  if (!ui.bench) void invoke("ui_event", { name }).catch(() => {});
+};
+
+// ---------- Scrolling ----------
+
+const atBottom = () => thread.scrollHeight - thread.scrollTop - thread.clientHeight < 4;
+
+/** Jump to the newest message without animation. */
+export function pinBottom() {
+  thread.scrollTop = thread.scrollHeight;
+  ui.following = true;
+  newMessages.hidden = true;
+}
+
+thread.addEventListener("scroll", () => {
+  // Only the user moves the view while open; our own pins keep `following` true.
+  if (ui.mode !== "expanded") return;
+  ui.following = atBottom();
+  if (ui.following) newMessages.hidden = true;
+});
+
+newMessages.addEventListener("click", () => pinBottom());
+
+/** After content changed: stay at the bottom unless the user is reading older messages. */
+function afterContentChange(grew: boolean) {
+  if (ui.mode !== "expanded" || ui.following) {
+    pinBottom();
+  } else if (grew) {
+    newMessages.hidden = false;
+  }
+}
+
+// ---------- Mode ----------
+
+export function requestMode(mode: Mode) {
+  void invoke("set_mode", { mode });
+}
+
+function onMode(mode: Mode) {
+  const previous = ui.mode;
+  ui.mode = mode;
+  island.dataset.mode = mode;
+  uiEvent(`mode:${mode}`);
+  if (mode === "expanded") {
+    island.classList.remove("peeking");
+    window.clearTimeout(peekTimer);
+    setUnread(false);
+    // The thread was kept pinned while hidden, so the first visible frame is already at the bottom.
+    if (ui.following) pinBottom();
+  } else if (mode === "collapsed") {
+    // Once the close spring has hidden everything, reset to the newest message for next time.
+    window.setTimeout(() => {
+      if (ui.mode !== "collapsed") return;
+      island.classList.remove("peeking");
+      pinBottom();
+    }, previous === "expanded" ? ui.closeMs : 0);
+  }
+  renderStatus();
+}
+
+function open(focus: boolean) {
+  requestMode("expanded");
+  if (focus && !ui.bench) void invoke("focus_panel");
+  if (focus) window.setTimeout(() => input.focus(), 30);
+}
+
+function close() {
+  input.blur();
+  void invoke("release_panel");
+  requestMode("collapsed");
+}
+
+function setUnread(value: boolean) {
+  unread = value;
+  renderStatus();
+}
+
+/** Shows one line under the notch. The text is in place before the mask opens. */
+function peek(text: string) {
+  if (ui.mode === "expanded") return;
+  peekText.textContent = text;
+  island.classList.add("peeking");
+  // Two frames: let WebKit commit the text before the native mask reveals it.
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      if (ui.mode !== "expanded") requestMode("peek");
+    }),
+  );
+  window.clearTimeout(peekTimer);
+  peekTimer = window.setTimeout(() => {
+    if (ui.mode === "peek") requestMode("collapsed");
+  }, PEEK_MS);
+}
+
+// ---------- Status ----------
+
+/** Activity text older than this is left over, not work in progress. */
+const ACTIVITY_FRESH_MS = 30_000;
+/** A sent turn with no reply after this long is no longer "thinking". */
+const REPLY_WAIT_MS = 120_000;
+let statusTimer = 0;
+
+function isThinking(s: Snapshot): boolean {
+  const now = Date.now();
+  let until = 0;
+  let thinking = false;
+  if (s.activity && s.activity_at && now - s.activity_at < ACTIVITY_FRESH_MS) {
+    thinking = true;
+    until = s.activity_at + ACTIVITY_FRESH_MS;
+  }
+  const last = s.messages[s.messages.length - 1];
+  if (last?.role === "muse" && last.status === "streaming") thinking = true;
+  if (last?.role === "you" && (last.status === "sending" || last.status === "sent") && now - last.at < REPLY_WAIT_MS) {
+    thinking = true;
+    until = Math.max(until, last.at + REPLY_WAIT_MS);
+  }
+  // Re-check when the time-limited reason runs out, so "thinking" cannot stick.
+  window.clearTimeout(statusTimer);
+  if (until > now) statusTimer = window.setTimeout(renderStatus, until - now + 50);
+  return thinking;
+}
+
+export type Status = "connecting" | "offline" | "thinking" | "unread" | "idle";
+
+export function statusOf(s: Snapshot | null): Status {
+  if (!s) return "connecting";
+  if (s.backend === "another muse-mac is running" || s.backend === "gadget not installed") return "offline";
+  if (s.state.connection !== "connected") return "connecting";
+  if (isThinking(s)) return "thinking";
+  if (unread && ui.mode !== "expanded") return "unread";
+  return "idle";
+}
+
+const LABELS: Record<Status, string> = { connecting: "接続中", offline: "停止中", thinking: "考え中", unread: "新着", idle: "待機中" };
+
+function renderStatus() {
+  const s = ui.snapshot;
+  const status = statusOf(s);
+  let label = LABELS[status];
+  if (s?.backend === "another muse-mac is running") label = "別の muse-mac が動いています";
+  if (s?.backend === "gadget not installed") label = "ガジェット未導入";
+  if (status === "thinking" && s?.activity) label = s.activity.slice(0, 24);
+  if (island.dataset.status !== status) {
+    island.dataset.status = status;
+    uiEvent(`status:${status}`);
+  }
+  if (statusText.textContent !== label) statusText.textContent = label;
+  if (s) renderAvatar(s, status);
+}
+
+// ---------- Thread ----------
+
+type Rendered = { el: HTMLElement; body: HTMLElement; text: string; status: string; md: MdState | null };
+const rendered = new Map<string, Rendered>();
+let displayCard: HTMLElement | null = null;
+let displayKey = "";
+
+function messageElement(m: Message) {
+  // One conversation: replies to other devices and the official app's history
+  // look the same as turns made here. Where a message came from stays in data only.
+  const el = document.createElement("div");
+  el.className = `msg ${m.role}`;
+  const body = document.createElement("div");
+  if (m.role === "muse") body.className = "md";
+  el.append(body);
+  return { el, body };
+}
+
+/** Updates the thread in place. Returns true if it grew. */
+function renderThread(s: Snapshot): boolean {
+  const before = thread.scrollHeight;
+  const messages = s.messages.slice(-80);
+  const empty = thread.querySelector(".empty");
+  if (messages.length === 0) {
+    if (!empty) {
+      const p = document.createElement("p");
+      p.className = "empty";
+      p.textContent = "Muse はこの Mac に住んでいます。話しかけると、ここに返事が届きます。";
+      thread.append(p);
+    }
+  } else {
+    empty?.remove();
+  }
+  const keep = new Set(messages.map((m) => m.key));
+  for (const [key, item] of rendered) {
+    if (!keep.has(key)) {
+      item.el.remove();
+      rendered.delete(key);
+    }
+  }
+  for (const m of messages) {
+    if (m.role === "muse" && !m.text) continue;
+    let item = rendered.get(m.key);
+    if (!item) {
+      const { el, body } = messageElement(m);
+      item = { el, body, text: "", status: "", md: m.role === "muse" ? newMdState() : null };
+      rendered.set(m.key, item);
+      thread.insertBefore(el, displayCard);
+    }
+    if (item.text !== m.text || item.status !== m.status) {
+      if (item.md) renderMarkdown(item.body, item.md, m.text, m.status !== "streaming");
+      else if (item.text !== m.text) item.body.textContent = m.text;
+      item.text = m.text;
+    }
+    if (item.status !== m.status) {
+      item.status = m.status;
+      item.el.classList.toggle("failed", ["failed", "refused", "not connected"].includes(m.status));
+    }
+  }
+  // History from the official app can arrive older than what is shown; keep time order.
+  const order = messages.filter((m) => rendered.has(m.key)).map((m) => rendered.get(m.key)!.el);
+  const current = [...thread.querySelectorAll(":scope > .msg")];
+  if (order.length !== current.length || order.some((el, i) => el !== current[i])) {
+    for (const el of order) thread.insertBefore(el, displayCard);
+  }
+  renderDisplayCard(s);
+  return thread.scrollHeight > before;
+}
+
+function renderDisplayCard(s: Snapshot) {
+  const caption = typeof s.state.caption === "string" ? s.state.caption : "";
+  const key = `${caption}\u0000${s.image ?? ""}`;
+  if (key === displayKey) return;
+  displayKey = key;
+  if (!caption && !s.image) {
+    displayCard?.remove();
+    displayCard = null;
+    return;
+  }
+  if (!displayCard) {
+    displayCard = document.createElement("div");
+    displayCard.className = "display-card";
+  }
+  displayCard.replaceChildren();
+  if (s.image) {
+    const img = document.createElement("img");
+    img.src = s.image;
+    img.alt = "Muse の表示";
+    displayCard.append(img);
+  }
+  const text = document.createElement("div");
+  const label = document.createElement("span");
+  label.className = "label";
+  label.textContent = "NotchMuse の表示";
+  const cap = document.createElement("div");
+  cap.className = "caption";
+  cap.textContent = caption || "画像";
+  text.append(label, cap);
+  displayCard.append(text);
+  thread.append(displayCard);
+}
+
+thread.addEventListener("click", (event) => {
+  const link = (event.target as HTMLElement).closest("a");
+  if (!link) return;
+  event.preventDefault();
+  const href = openableHref(link.getAttribute("href"));
+  if (href) void openUrl(href);
+});
+
+// ---------- Avatar ----------
+// The still avatar normally; a state video only while something is happening
+// or the island is open, so an idle, closed notch decodes no video.
+
+const avatarImg = document.createElement("img");
+avatarImg.alt = "";
+const avatarVideo = document.createElement("video");
+avatarVideo.muted = true;
+avatarVideo.loop = true;
+avatarVideo.playsInline = true;
+avatarVideo.hidden = true;
+avatarBox.append(avatarImg, avatarVideo);
+let avatarImgSrc = "";
+let avatarVideoSrc = "";
+
+const VIDEO_FOR: Partial<Record<Status, string>> = { thinking: "HatchWorking", unread: "HatchWave" };
+
+function renderAvatar(s: Snapshot, status: Status) {
+  const still = s.avatar?.src ?? s.image ?? "";
+  if (still !== avatarImgSrc) {
+    avatarImgSrc = still;
+    avatarImg.src = still;
+    avatarImg.hidden = !still;
+    // Only Muse's own display images are ink-on-white; the real avatar keeps its colours.
+    avatarImg.classList.toggle("ink", !s.avatar && !!s.image);
+  }
+  const stem = VIDEO_FOR[status] ?? (ui.mode === "expanded" ? "HatchIdle" : null);
+  const path = stem ? s.videos?.[stem] : undefined;
+  const src = path ? convertFileSrc(path) : "";
+  if (src === avatarVideoSrc) return;
+  avatarVideoSrc = src;
+  if (!src) {
+    avatarVideo.pause();
+    avatarVideo.hidden = true;
+    avatarVideo.removeAttribute("src");
+    avatarVideo.load();
+    return;
+  }
+  avatarVideo.src = src;
+  avatarVideo.hidden = false;
+  void avatarVideo.play().catch(() => (avatarVideo.hidden = true));
+}
+
+// ---------- Snapshot ----------
+
+export function apply(s: Snapshot) {
+  const first = ui.snapshot === null;
+  ui.snapshot = s;
+  const root = document.documentElement.style;
+  if (s.geometry) {
+    root.setProperty("--notch-w", `${s.geometry.notch_width}px`);
+    root.setProperty("--notch-h", `${s.geometry.notch_height}px`);
+  }
+  if (s.shapes) {
+    root.setProperty("--open-w", `${s.shapes.expanded.w}px`);
+    root.setProperty("--open-h", `${s.shapes.expanded.h}px`);
+    root.setProperty("--peek-w", `${s.shapes.peek.w}px`);
+    root.setProperty("--peek-h", `${s.shapes.peek.h}px`);
+  }
+  if (s.settle_ms) ui.closeMs = s.settle_ms.close;
+  const grew = renderThread(s);
+  afterContentChange(grew);
+
+  const lastReply = [...s.messages].reverse().find((m) => m.role === "muse" && m.status === "done" && m.text);
+  const caption = typeof s.state.caption === "string" ? s.state.caption : "";
+  if (first) {
+    lastSeenReply = lastReply?.key ?? "";
+    lastCaption = caption;
+    lastImage = s.image;
+  } else {
+    if (lastReply && lastReply.key !== lastSeenReply) {
+      lastSeenReply = lastReply.key;
+      if (ui.mode !== "expanded") {
+        if (lastReply.mine !== false) setUnread(true);
+        peek(lastReply.text.replace(/[#*_`>|[\]]/g, "").trim());
+      }
+    }
+    if (caption && caption !== lastCaption) peek(caption);
+    if (s.image && s.image !== lastImage && !caption) peek("Muse が表示を更新しました");
+    lastCaption = caption;
+    lastImage = s.image;
+  }
+  renderStatus();
+}
+
+// ---------- Input ----------
+
+let benchSend: ((text: string) => void) | null = null;
+export const setBenchSend = (fn: (text: string) => void) => (benchSend = fn);
+
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = "";
+  pinBottom();
+  if (benchSend) {
+    benchSend(text);
+    return;
+  }
+  try {
+    await invoke("send_chat", { text });
+    uiEvent("send:ok");
+  } catch (error) {
+    uiEvent("send:error");
+    input.value = text;
+    input.placeholder = String(error);
+    setTimeout(() => (input.placeholder = "Muse に話しかける"), 3000);
+  }
+});
+
+input.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") close();
+});
+
+island.addEventListener("mousedown", (event) => {
+  if (ui.mode !== "expanded") open(true);
+  else if ((event.target as HTMLElement).closest(".composer")) void invoke("focus_panel");
+});
+
+async function main() {
+  const s = await invoke<Snapshot>("get_snapshot");
+  hotkeyChip.textContent = (s.hotkey ?? "")
+    .replace("Control", "⌃")
+    .replace("Alt", "⌥")
+    .replace("Shift", "⇧")
+    .replace("Super", "⌘")
+    .replace(/\+/g, "");
+  if (s.hotkey_ok === false) hotkeyChip.title = "このホットキーは別のアプリが使っています";
+  ui.bench = Boolean(s.dev?.bench);
+  apply(s);
+  pinBottom();
+  onMode(s.mode ?? "collapsed");
+  if (s.dev?.force === "peek") {
+    peekText.textContent = "Muse はこの Mac に住んでいます";
+    island.classList.add("peeking");
+  }
+
+  await listen<Snapshot>("muse://update", (event) => apply({ ...ui.snapshot, ...event.payload } as Snapshot));
+  await listen<Mode>("notch://mode", (event) => onMode(event.payload));
+  await listen<boolean>("notch://hover", (event) => uiEvent(event.payload ? "hover:in" : "hover:out"));
+  await listen<boolean>("notch://key", (event) => uiEvent(event.payload ? "key:in" : "key:out"));
+  await listen("notch://hotkey", () => uiEvent("hotkey"));
+  await listen("notch://focus-input", () => window.setTimeout(() => input.focus(), 30));
+
+  if (s.dev?.bench) void runBench(s.dev.bench);
+}
+
+void main();

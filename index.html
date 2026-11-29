@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="stylesheet" href="/src/styles.css" />
+    <title>NotchMuse</title>
+    <script type="module" src="/src/main.ts" defer></script>
+  </head>
+  <body>
+    <!--
+      Laid out at the open size at all times. A native CoreAnimation mask on the
+      web view decides how much is visible (collapsed, peek, expanded).
+    -->
+    <div id="island" data-mode="collapsed" data-status="connecting">
+      <header class="top">
+        <span class="name">Muse</span>
+        <span class="avatar"><img alt="" hidden /></span>
+        <span class="status" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="status-text"></span>
+      </header>
+      <section class="peek-line" aria-live="polite"><p class="peek-text"></p></section>
+      <section class="body">
+        <div class="thread" role="log"></div>
+        <button class="new-messages" type="button" hidden>新しいメッセージ</button>
+      </section>
+      <form class="composer" autocomplete="off">
+        <input name="text" maxlength="2000" placeholder="Muse に話しかける" spellcheck="false" />
+        <kbd class="hotkey"></kbd>
+      </form>
+    </div>
+  </body>
+</html>
