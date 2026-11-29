@@ -9,12 +9,20 @@
     uv run scripts/demo/record.py take      # prepare, record and export (warm-up already sent)
     uv run scripts/demo/record.py prep      # prepare, take a screenshot, restore; sends nothing
 
-It takes over the mouse and keyboard while it runs. Other apps are hidden and come back at the end.
+Options:
+    --keep-desktop       record the desktop as it is: bring the Space of DEMO_DESKTOP_APP (default
+                         Google Chrome) forward and leave windows, the Dock and other apps alone
+    --no-phone           leave out scene 2 and never touch the phone
+    --warmup TEXT        a warm-up turn to send instead of the scenario's four (repeatable)
+
+It takes over the mouse and keyboard while it runs. Without --keep-desktop, other apps are hidden
+and come back at the end.
 Needs: Dia, ffmpeg, adb with one phone attached (or ANDROID_SERIAL) showing the Muse app,
 the Android SDK (ANDROID_HOME, default ~/Library/Android/sdk) for the clipboard helper, and the
 Screen Recording and Accessibility permissions for the terminal. Set DEMO_FOCUS_SHORTCUT to the
 name of a Shortcuts shortcut that toggles a Focus to silence notifications while recording.
 Output goes to ~/Movies/notch-muse-demo/ (override with DEMO_OUT).
+With --keep-desktop, Dia is not needed; with --no-phone, adb, javac and the Android SDK are not needed.
 """
 
 import base64
@@ -38,6 +46,7 @@ LP_URL = "https://konaito.github.io/notch-muse/?lang=ja"
 DIA = "company.thebrowser.dia"
 NOTCHMUSE = "jp.konaito.macmuse"
 OFFICIAL_MUSE = "com.meta.endo"
+DESKTOP_APP = os.environ.get("DEMO_DESKTOP_APP", "com.google.Chrome")
 PHONE_MUSE = "com.facebook.aura"
 
 WARMUP = [
@@ -261,6 +270,26 @@ class Mac:
         self.dia_window = ""
         self.dia_autohide_tabs = None
         self.focus_on = False
+        self.front_before = ""
+        self.waypoint: tuple[float, float] | None = None
+
+    def prepare_keep_desktop(self) -> None:
+        """Shows the desktop the person arranged without moving, hiding or closing anything."""
+        self.front_before = desk("front")
+        self.input_source = desk("ascii-input")
+        shortcut = os.environ.get("DEMO_FOCUS_SHORTCUT")
+        if shortcut:
+            run("shortcuts", "run", shortcut)
+            self.focus_on = True
+        # Activating the app switches to the Space its window is on; the window itself stays put.
+        osa(f'tell application id "{DESKTOP_APP}" to activate')
+        time.sleep(1.5)
+        if desk("front") != DESKTOP_APP:
+            raise RuntimeError(f"{DESKTOP_APP} did not come to the front; stopping before recording")
+        # Rest high on the right, so the way to the notch does not cross a browser window on the left.
+        self.rest = (self.screen["width"] * 0.83, self.screen["height"] * 0.34)
+        self.waypoint = (self.screen["width"] * 0.64, self.screen["menu_height"] * 2.8)
+        desk("glide", *self.rest, 300)
 
     def prepare(self) -> None:
         self.input_source = desk("ascii-input")
@@ -328,6 +357,8 @@ class Mac:
             ("Dock", lambda: self.dock_autohide and self.set_dock_autohide(self.dock_autohide)),
             ("input source", lambda: self.input_source and desk("input-source", self.input_source)),
             ("Focus", lambda: self.focus_on and run("shortcuts", "run", os.environ["DEMO_FOCUS_SHORTCUT"])),
+            # Back to the app that was in front (the terminal), which also brings its Space back.
+            ("front app", lambda: self.front_before and osa(f'tell application id "{self.front_before}" to activate')),
         ]
         for name, step in steps:
             try:
@@ -340,6 +371,19 @@ class Mac:
         time.sleep(0.45)  # hover opens the panel after 120 ms, then it springs open
         desk("click", *self.notch)
         time.sleep(0.35)
+        self.require_panel()
+
+    def require_panel(self) -> None:
+        # Keys typed while the panel is not key would land in the app behind it (GitHub has
+        # single-key shortcuts). The panel is non-activating, so ask for its focused field, not the front app.
+        deadline = time.monotonic() + 1.5
+        while (role := desk("focused-role", NOTCHMUSE)) not in ("AXTextField", "AXTextArea"):
+            if time.monotonic() > deadline:
+                break
+            time.sleep(0.1)
+        else:
+            return
+        raise RuntimeError(f"NotchMuse's input does not have the keyboard (focused: {role!r}); stopping")
 
     def type_and_send(self, text: str) -> int:
         desk("type", text, 65)
@@ -386,9 +430,9 @@ class Recorder:
 # ---------- Flow ----------
 
 
-def warmup(mac: Mac) -> None:
+def warmup(mac: Mac, texts: list[str]) -> None:
     mac.open_panel()
-    for i, text in enumerate(WARMUP, 1):
+    for i, text in enumerate(texts, 1):
         sent = mac.type_and_send(text)
         wait_reply(sent, 120, label=f"warm-up {i}")
         time.sleep(1)
@@ -399,12 +443,17 @@ def warmup(mac: Mac) -> None:
     mac.close_panel()
 
 
-def take(mac: Mac, phone: Phone, raw: Path) -> None:
+def take(mac: Mac, phone: Phone | None, raw: Path) -> None:
     global t0
     rec = Recorder(raw)
-    phone.stage(SCENE2)
+    if phone:
+        phone.stage(SCENE2)
     time.sleep(7)  # let any peek from the warm-up close
-    phone.check_staged(SCENE2)
+    if phone:
+        phone.check_staged(SCENE2)
+    # Asking for the caption the notch already shows changes nothing on screen.
+    if gadget_state().get("caption") == "集中タイム":
+        raise RuntimeError("the notch already shows 集中タイム; clear it before recording")
     rec.start()
     t0 = time.monotonic()
     try:
@@ -419,22 +468,28 @@ def take(mac: Mac, phone: Phone, raw: Path) -> None:
         time.sleep(2.5)
         mac.close_panel()
 
-        log("scene 2: send from the phone")
-        time.sleep(0.8)
-        sent = now_ms()
-        phone.send_staged()
-        log("scene 2: sent from the phone")
-        wait_reply(sent, 60, label="scene 2")
-        phone.check_sent()
-        time.sleep(2.5)  # the unread mark and the peek
-        desk("glide", *mac.notch, 800)
-        log("scene 2: hover opens the panel")
-        time.sleep(3.5)
+        if phone:
+            log("scene 2: send from the phone")
+            time.sleep(0.8)
+            sent = now_ms()
+            phone.send_staged()
+            log("scene 2: sent from the phone")
+            wait_reply(sent, 60, label="scene 2")
+            phone.check_sent()
+            time.sleep(2.5)  # the unread mark and the peek
+            desk("glide", *mac.notch, 800)
+            log("scene 2: hover opens the panel")
+            time.sleep(3.5)
 
         log("scene 3: ask for the caption")
         before = gadget_state()
-        desk("click", *mac.notch)
-        time.sleep(0.3)
+        if phone:  # the cursor already hovers over the open panel
+            desk("click", *mac.notch)
+            time.sleep(0.3)
+            mac.require_panel()
+        else:
+            time.sleep(1.0)
+            mac.open_panel()
         sent = mac.type_and_send(SCENE3)
         time.sleep(1.2)
         mac.close_panel()
@@ -454,7 +509,11 @@ def take(mac: Mac, phone: Phone, raw: Path) -> None:
         time.sleep(3)
 
         log("scene 4: click the face")
-        desk("glide", *mac.face, 700)
+        if mac.waypoint:
+            desk("glide", *mac.waypoint, 450)
+            desk("glide", *mac.face, 450)
+        else:
+            desk("glide", *mac.face, 700)
         time.sleep(0.5)
         desk("click", *mac.face)
         deadline = time.monotonic() + 6
@@ -476,10 +535,24 @@ def export(raw: Path) -> Path:
 
 
 def main() -> None:
-    mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    args = sys.argv[1:]
+    mode = args.pop(0) if args else ""
+    keep_desktop = no_phone = False
+    warmup_texts: list[str] = []
+    while args:
+        a = args.pop(0)
+        if a == "--keep-desktop":
+            keep_desktop = True
+        elif a == "--no-phone":
+            no_phone = True
+        elif a == "--warmup" and args:
+            warmup_texts.append(args.pop(0))
+        else:
+            sys.exit(f"unknown option: {a}\n{__doc__}")
     if mode not in ("all", "warmup", "take", "prep"):
         sys.exit(__doc__)
-    for tool in ("ffmpeg", "adb", "swiftc", "javac"):
+    tools = ("ffmpeg", "swiftc") if no_phone else ("ffmpeg", "adb", "swiftc", "javac")
+    for tool in tools:
         if not shutil.which(tool):
             sys.exit(f"missing: {tool}")
     OUT.mkdir(parents=True, exist_ok=True)
@@ -487,7 +560,7 @@ def main() -> None:
     state = gadget_state()
     if state.get("connection") != "connected":
         sys.exit(f"NotchMuse's gadget is not connected: {state.get('connection')}")
-    phone = Phone()
+    phone = None if no_phone else Phone()
     # A kill must still give the screen back: turn the signals into an exception for `finally`.
     def stop(signum, _frame):
         raise KeyboardInterrupt(f"signal {signum}")
@@ -496,23 +569,28 @@ def main() -> None:
     mac = Mac()
     raw = OUT / f"take-{stamp}-raw.mov"
     try:
-        phone.keep_awake()
-        if mode in ("all", "take"):
-            phone.install_clipboard_helper()
-            phone.open_muse()
-        mac.prepare()
+        if phone:
+            phone.keep_awake()
+            if mode in ("all", "take"):
+                phone.install_clipboard_helper()
+                phone.open_muse()
+        if keep_desktop:
+            mac.prepare_keep_desktop()
+        else:
+            mac.prepare()
         if mode == "prep":
             time.sleep(1)
             shot = OUT / f"prep-{stamp}.png"
             run("screencapture", "-x", str(shot))
             print(f"prepared screen: {shot}")
         if mode in ("all", "warmup"):
-            warmup(mac)
+            warmup(mac, warmup_texts or WARMUP)
         if mode in ("all", "take"):
             take(mac, phone, raw)
     finally:
         mac.restore()
-        phone.restore()
+        if phone:
+            phone.restore()
         shutil.rmtree(WORK, ignore_errors=True)  # holds the phone's screen dump
         if events:
             (OUT / f"take-{stamp}-events.json").write_text(json.dumps(events, ensure_ascii=False, indent=1))
