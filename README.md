@@ -186,7 +186,7 @@ It is vendored rather than a submodule or fork: no second public repository is n
 - `agent.status` arrives only when the state changes. In 29 idle minutes, the only one was `online` at connect time (measured 2026-11-29).
 - "Replies to another device" are those the gadget can attribute (`mine` is false) and, with official app data on, replies from the official app's transcript. Whether the stream actually carries the origin has not been confirmed yet.
 
-Opening and closing animate a CAShapeLayer mask on the WKWebView with CASpringAnimation (`src-tauri/src/island.rs`). The spring values match [Boring Notch](https://github.com/TheBoredTeam/boring.notch); since it is GPL-3.0, no code was copied, only the values were checked in its source and rewritten. The look draws on notch apps such as [VoiceOS](https://www.voiceos.com/). No other company's logo, icon or image is included in this repository.
+Opening and closing animate a CAShapeLayer mask on the WKWebView with CASpringAnimation (`src-tauri/src/island.rs`). The spring values match [Boring Notch](https://github.com/TheBoredTeam/boring.notch); since it is GPL-3.0, no code was copied, only the values were checked in its source and rewritten. The look draws on notch apps such as [VoiceOS](https://www.voiceos.com/). No other company's logo or icon is included in this repository. The one exception is the avatar on the project website (`site/muse-avatar*.png` and the avatar in `site/og.png`): it is the author's own Muse avatar and is not covered by this project's license (see [NOTICE](NOTICE)).
 
 ## Built with
 

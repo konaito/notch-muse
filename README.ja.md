@@ -185,7 +185,7 @@ submodule や fork ではなく、写しをこのリポジトリに入れてい�
 - `agent.status` は状態が変わったときだけ届きます。待機中に29分見て届いたのは、つないだときの `online` の1件だけでした（2026-11-29 の実測）。
 - 「この Mac 以外に来た返事」は、ガジェットが返事の出所を見分けられたもの（`mine` が false）と、公式アプリのデータをオンにしたときの公式アプリの会話の記録から来た返事です。ストリームで出所が実際に届くかは、まだ確かめられていません。
 
-開閉は、WKWebView にかけた CAShapeLayer のマスクを CASpringAnimation で動かして作ります（`src-tauri/src/island.rs`）。バネの値は [Boring Notch](https://github.com/TheBoredTeam/boring.notch) と同じです。Boring Notch は GPL-3.0 なので、コードは持ち込まず、値をソースで確かめて書き直しています。見た目は [VoiceOS](https://www.voiceos.com/) などのノッチのアプリを参考にしました。他社のロゴ、アイコン、画像は、このリポジトリに入れていません。
+開閉は、WKWebView にかけた CAShapeLayer のマスクを CASpringAnimation で動かして作ります（`src-tauri/src/island.rs`）。バネの値は [Boring Notch](https://github.com/TheBoredTeam/boring.notch) と同じです。Boring Notch は GPL-3.0 なので、コードは持ち込まず、値をソースで確かめて書き直しています。見た目は [VoiceOS](https://www.voiceos.com/) などのノッチのアプリを参考にしました。他社のロゴとアイコンは、このリポジトリに入れていません。例外は紹介ページのアバターの画像（`site/muse-avatar*.png` と `site/og.png` のアバターの部分）です。これは作者本人の Muse のアバターで、このプロジェクトのライセンスの対象外です（[NOTICE](NOTICE) を見てください）。
 
 ## 使っている部品
 

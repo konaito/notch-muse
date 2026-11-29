@@ -23,6 +23,11 @@ DOMPurify (MPL-2.0 OR Apache-2.0), and the Python packages pinned in
 gadget/uv.lock (cryptography: Apache-2.0 OR BSD-3-Clause; Pillow: MIT-CMU;
 cffi: MIT-0; pycparser: BSD-3-Clause).
 
-No logo, icon, image or video of Meta or Muse is included. When the user turns
-on "official app data", the app shows, on that Mac only, files that Meta's
-Muse desktop app already put there; nothing is copied into this repository.
+No logo or icon of Meta or Muse is included. One exception: the avatar images
+on the project website (site/muse-avatar*.png and the avatar in site/og.png)
+are the author's own Muse avatar. They are not covered by this project's
+license and may not be reused.
+
+When the user turns on "official app data", the app shows, on that Mac only,
+files that Meta's Muse desktop app already put there; nothing from the app is
+copied into this repository.
