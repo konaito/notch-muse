@@ -4,7 +4,7 @@
 //   desk glide X Y [MS]              move the cursor there smoothly
 //   desk click X Y                   left click at a point
 //   desk type TEXT [MS_PER_CHAR]     type Unicode text directly, without the input method
-//   desk key return|escape|clear|dock   clear = select all, then delete; dock = ⌘⌥D (Dock hiding on/off)
+//   desk key return|escape|clear     clear = select all, then delete
 //   desk hide-others BUNDLE_ID...    hide every other regular app; prints the hidden bundle ids
 //   desk unhide BUNDLE_ID...
 //   desk fill BUNDLE_ID              make the app's front window cover the screen below the menu bar
@@ -110,14 +110,7 @@ case "key":
       usleep(12_000)
     }
     key(51)  // delete
-  case "dock":
-    for down in [true, false] {
-      let e = CGEvent(keyboardEventSource: source, virtualKey: 2, keyDown: down)  // D
-      e?.flags = [.maskCommand, .maskAlternate]
-      e?.post(tap: .cghidEventTap)
-      usleep(12_000)
-    }
-  default: fail("key: return, escape, clear or dock")
+  default: fail("key: return, escape or clear")
   }
 case "hide-others":
   let keep = Set(args.dropFirst())

@@ -183,11 +183,14 @@ class Phone:
 
     def keep_awake(self) -> None:
         self.stay_on = self.sh("settings", "get", "global", "stay_on_while_plugged_in")
+        print(f"phone stay_on_while_plugged_in was {self.stay_on}")
         self.sh("svc", "power", "stayon", "usb")
 
     def restore(self) -> None:
         if getattr(self, "stay_on", None) not in (None, ""):
             self.sh("settings", "put", "global", "stay_on_while_plugged_in", self.stay_on, check=False)
+            now = self.sh("settings", "get", "global", "stay_on_while_plugged_in", check=False)
+            print(f"phone stay_on_while_plugged_in restored to {now} (was {self.stay_on})")
 
     def stage(self, text: str) -> None:
         """Types the message without sending it, so the take only has to tap send."""
@@ -279,6 +282,7 @@ class Mac:
         if not self.dia_autohide_tabs:
             osa(self._dia_menu("click"))
         self.hidden = [l for l in desk("hide-others", DIA, NOTCHMUSE).splitlines() if l]
+        print(f"hid: {', '.join(self.hidden) or 'none'}")
         time.sleep(1)
         # The Dock setting does not always take; measure it on the desktop and retry once with a Dock restart.
         if json.loads(desk("screen"))["dock_height"] > 10:
@@ -509,6 +513,7 @@ def main() -> None:
     finally:
         mac.restore()
         phone.restore()
+        shutil.rmtree(WORK, ignore_errors=True)  # holds the phone's screen dump
         if events:
             (OUT / f"take-{stamp}-events.json").write_text(json.dumps(events, ensure_ascii=False, indent=1))
     if raw.exists():
