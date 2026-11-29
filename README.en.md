@@ -11,6 +11,7 @@ Only the source is published. No prebuilt app (.app, DMG, Homebrew, …) is dist
 ## What it does
 
 - Muse's avatar on the left of the notch, its status on the right. Clicking the avatar opens Muse: the official Muse desktop app if it is installed, otherwise Muse on the web (https://muse.ai/) in your browser.
+- The right side normally says what Muse is doing (idle, working, making something, waiting for subagents, …). It switches to the number of pending approvals, or an unread mark for replies that reached another device and you have not seen yet. Approvals come first.
 - Hover over the notch or press `⌃⌥M` to open a 520 × 500 pt panel and talk to Muse. Replies render as Markdown.
 - When a reply or a display update arrives, one or two lines peek out under the notch for 6.5 seconds.
 - Text and images that Muse sends with `display.set_caption`, `display.draw_png` and `display.draw_url` appear in a display card at the end of the conversation.
@@ -162,6 +163,18 @@ It is vendored rather than a submodule or fork: no second public repository is n
 - It collapses 0.1 s after the cursor leaves, but not while you are typing.
 - Reopening always starts at the newest message. While you read older messages, new replies show a "new messages" pill instead of pulling you down.
 - Clicking the avatar only opens Muse; it does not open or close the panel. Clicking elsewhere on the panel opens it as before.
+
+### The right side of the notch
+
+| Shows | When | Click |
+| --- | --- | --- |
+| Pending approvals count (yellow) | Muse's `approvals.snapshot` has pending items | Collapsed: opens the panel. In the panel, clicking "承認待ち N件" opens the official Muse app (or the web) |
+| Unread (white dot) | A reply reached a device other than this Mac and you have not seen it in the panel | Opens the panel; cleared once you have seen the bottom of the conversation |
+| Muse's activity | Otherwise, from the `activity_code` of `agent.status` on the reply stream | Opens the panel |
+
+- You cannot approve or deny from NotchMuse: the Muse Gadget SDK has no API for sending a decision. The official app uses an undocumented API; NotchMuse does not.
+- `agent.status` arrives only when the state changes. In 29 idle minutes, the only one was `online` at connect time (measured 2026-11-29).
+- "Replies to another device" are those the gadget can attribute (`mine` is false) and, with official app data on, replies from the official app's transcript. Whether the stream actually carries the origin has not been confirmed yet.
 
 Opening and closing animate a CAShapeLayer mask on the WKWebView with CASpringAnimation (`src-tauri/src/island.rs`). The spring values match [Boring Notch](https://github.com/TheBoredTeam/boring.notch); since it is GPL-3.0, no code was copied, only the values were checked in its source and rewritten. The look draws on notch apps such as [VoiceOS](https://www.voiceos.com/). No other company's logo, icon or image is included in this repository.
 

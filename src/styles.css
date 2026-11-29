@@ -17,6 +17,7 @@
   --notch-offline: #71717b;
   --notch-link: #8ab4ff;
   --notch-danger: #ff8a80;
+  --notch-warning: #ffcc00;
   --background: #ffffff;
   --foreground: #09090b;
   --muted-foreground: #71717b;
@@ -180,6 +181,34 @@ body {
   height: 8px;
   border-radius: 4px;
   background: var(--notch-foreground);
+}
+
+#island[data-status="approval"] .status i {
+  display: none;
+}
+
+#island[data-status="approval"] .status::after {
+  content: attr(data-count);
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--notch-warning);
+  color: var(--foreground);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+}
+
+#island[data-status="approval"] .status-text {
+  color: var(--notch-warning);
+}
+
+.status-text.actionable {
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 #island[data-status="connecting"] .status i,

@@ -43,3 +43,10 @@ def test_run_without_pairing_reads_stdin_and_stops_before_bluetooth(tmp_path):
     assert 'Not paired yet' in result.stdout
     bad = run_cli('pair', '--no-browser', '--token-stdin', '--state-dir', str(tmp_path / 's'), stdin='\n')
     assert bad.returncode == 1 and 'invalid Muse SDK token' in bad.stdout
+
+
+def test_long_activity_codes_are_kept():
+    from muse_mac.live import _category
+    assert _category('waiting_for_subagents') == 'waiting_for_subagents'
+    assert _category('Not A Code') is None
+    assert _category('x' * 33) is None

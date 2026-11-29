@@ -25,7 +25,7 @@ Each changed file says so in its first lines.
 | File | Change |
 | --- | --- |
 | `src/muse_mac/link.py` | Added. Opens Muse's reply stream (`POST /chat/subscribe`) on the SDK's `LinkSession`. The pinned SDK has no API for this stream. |
-| `src/muse_mac/live.py` | Added. Chat log and the token-guarded `/chat` route. |
+| `src/muse_mac/live.py` | Added. Chat log and the token-guarded `/chat` route; activity codes up to 32 characters. |
 | `src/muse_mac/commands.py` | Chat-related state and display commands. |
 | `src/muse_mac/host.py` | Chat routes; `--token-stdin` (the SDK token from the launching app's Keychain, never argv or environment); `identity` mode that prints the public discovery name and whether a pairing exists. |
 | `src/muse_mac/secrets.py` | `read_token_stdin`. |

@@ -26,7 +26,8 @@ def _text(value):
     return value if isinstance(value, str) and value else None
 
 
-_CATEGORY = re.compile(r'^[a-z_]{1,16}$')
+# NotchMuse: 32, not 16, so activity codes such as waiting_for_subagents (21) are kept.
+_CATEGORY = re.compile(r'^[a-z_]{1,32}$')
 MAX_EVENT_KINDS = 64
 
 

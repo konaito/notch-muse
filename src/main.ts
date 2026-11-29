@@ -23,6 +23,10 @@ export type Snapshot = {
   state: Record<string, unknown> & { connection?: string; caption?: string };
   activity: string;
   activity_at?: number;
+  /** Last agent.status activity_code, e.g. "online", "working", "waiting_for_subagents". */
+  activity_code?: string | null;
+  /** Pending approvals in the last approvals.snapshot. */
+  pending_approvals?: number | null;
   messages: Message[];
   image: string | null;
   avatar?: { kind: "image"; src: string } | null;
@@ -44,6 +48,7 @@ export const island = document.getElementById("island") as HTMLDivElement;
 export const thread = island.querySelector(".thread") as HTMLDivElement;
 const peekText = island.querySelector(".peek-text") as HTMLParagraphElement;
 const statusText = island.querySelector(".status-text") as HTMLSpanElement;
+const statusMark = island.querySelector(".status") as HTMLSpanElement;
 const avatarBox = island.querySelector(".avatar") as HTMLSpanElement;
 export const form = island.querySelector(".composer") as HTMLFormElement;
 export const input = form.querySelector("input") as HTMLInputElement;
@@ -87,7 +92,10 @@ thread.addEventListener("scroll", () => {
   // Only the user moves the view while open; our own pins keep `following` true.
   if (ui.mode !== "expanded") return;
   ui.following = atBottom();
-  if (ui.following) newMessages.hidden = true;
+  if (ui.following) {
+    newMessages.hidden = true;
+    if (unread) setUnread(false);
+  }
 });
 
 newMessages.addEventListener("click", () => pinBottom());
@@ -191,7 +199,46 @@ function isThinking(s: Snapshot): boolean {
   return thinking;
 }
 
-export type Status = "connecting" | "offline" | "thinking" | "unread" | "idle";
+export type Status = "connecting" | "offline" | "approval" | "thinking" | "unread" | "idle";
+
+/**
+ * The right side of the notch normally says what Muse is doing, from the
+ * agent.status activity_code. Codes are the official app's and the SDK's;
+ * idle ones (none, online, idle) are not work.
+ */
+const ACTIVITY: Record<string, string> = {
+  online: "待機中",
+  idle: "待機中",
+  working: "作業中",
+  responding: "返事を書いています",
+  composing: "返事を書いています",
+  thinking: "考え中",
+  researching: "調べています",
+  planning: "計画しています",
+  processing: "処理しています",
+  generating: "作っています",
+  executing: "実行しています",
+  compacting: "記憶を整理しています",
+  making_something: "何か作っています",
+  waiting_for_subagents: "サブエージェント待ち",
+  needs_approval: "承認待ち",
+  waiting_for_user: "あなたの返事待ち",
+  out_of_credits: "クレジット切れ",
+  milestone: "レベルアップ",
+  connecting: "接続中",
+  waking: "起きています",
+  resetting: "リセット中",
+  paused: "一時停止中",
+  disconnected: "切断",
+  connection_error: "接続エラー",
+  listening: "聞いています",
+  speaking: "話しています",
+};
+const IDLE_CODES = new Set(["", "online", "idle"]);
+/** Codes that mean "not working" without being idle. */
+const STILL_CODES = new Set(["needs_approval", "waiting_for_user", "out_of_credits", "paused", "disconnected", "connection_error", "resetting"]);
+
+const pendingApprovals = (s: Snapshot | null) => (s && s.state.connection === "connected" ? s.pending_approvals ?? 0 : 0);
 
 /** Once connected in this launch, a lost connection reads "再接続中". */
 let everConnected = false;
@@ -201,12 +248,16 @@ export function statusOf(s: Snapshot | null): Status {
   if (s.backend === "another muse-mac is running" || s.backend === "gadget not installed") return "offline";
   if (s.setup && s.setup.phase !== "none" && s.setup.phase !== "pairing") return "offline";
   if (s.state.connection !== "connected") return "connecting";
+  // Approvals outrank unread; both outrank the activity.
+  if (pendingApprovals(s) > 0) return "approval";
+  if (unread) return "unread";
+  const code = s.activity_code ?? "";
+  if (code && !IDLE_CODES.has(code) && !STILL_CODES.has(code)) return "thinking";
   if (isThinking(s)) return "thinking";
-  if (unread && ui.mode !== "expanded") return "unread";
   return "idle";
 }
 
-const LABELS: Record<Status, string> = { connecting: "接続中", offline: "停止中", thinking: "考え中", unread: "新着", idle: "待機中" };
+const LABELS: Record<Status, string> = { connecting: "接続中", offline: "停止中", approval: "承認待ち", thinking: "考え中", unread: "新着", idle: "待機中" };
 
 function renderStatus() {
   const s = ui.snapshot;
@@ -217,7 +268,14 @@ function renderStatus() {
   if (s?.setup && (s.setup.phase === "token" || s.setup.phase === "disclose")) label = "未接続";
   if (s?.setup?.phase === "pairing") label = "ペアリング中";
   if (status === "connecting" && s?.setup?.phase === "none" && everConnected) label = "再接続中";
-  if (status === "thinking" && s?.activity) label = s.activity.slice(0, 24);
+  const code = s?.activity_code ?? "";
+  if ((status === "idle" || status === "thinking") && code && ACTIVITY[code]) label = ACTIVITY[code];
+  else if (status === "thinking" && s?.activity) label = s.activity.slice(0, 24);
+  if (status === "approval") label = `承認待ち ${pendingApprovals(s)}件`;
+  statusText.classList.toggle("actionable", status === "approval");
+  // The collapsed wing has room for the mark only: show the count there.
+  statusMark.dataset.count = status === "approval" ? String(Math.min(pendingApprovals(s), 99)) : "";
+  statusText.title = status === "approval" ? "公式の Muse で承認する" : "";
   if (island.dataset.status !== status) {
     island.dataset.status = status;
     uiEvent(`status:${status}`);
@@ -412,10 +470,10 @@ export function apply(s: Snapshot) {
   } else {
     if (lastReply && lastReply.key !== lastSeenReply) {
       lastSeenReply = lastReply.key;
-      if (ui.mode !== "expanded") {
-        if (lastReply.mine !== false) setUnread(true);
-        peek(lastReply.text.replace(/[#*_`>|[\]]/g, "").trim());
-      }
+      // Unread marks replies that reached another device and have not been seen here.
+      const seenNow = ui.mode === "expanded" && ui.following;
+      if (lastReply.mine !== true && !seenNow) setUnread(true);
+      if (ui.mode !== "expanded") peek(lastReply.text.replace(/[#*_`>|[\]]/g, "").trim());
     }
     if (caption && caption !== lastCaption) peek(caption);
     if (s.image && s.image !== lastImage && !caption) peek("Muse が表示を更新しました");
@@ -458,6 +516,15 @@ input.addEventListener("keydown", (event) => {
 // The avatar opens Muse itself (the official app, or the web); it does not open or close the panel.
 avatarBox.addEventListener("mousedown", (event) => event.stopPropagation());
 avatarBox.addEventListener("click", () => void invoke("open_muse").catch(() => {}));
+
+// With approvals pending, the right side opens Muse to answer them; approving
+// from here would need an API the Gadget SDK does not have.
+statusText.addEventListener("mousedown", (event) => {
+  if (island.dataset.status === "approval") event.stopPropagation();
+});
+statusText.addEventListener("click", () => {
+  if (island.dataset.status === "approval") void invoke("open_muse").catch(() => {});
+});
 
 const settingsButton = island.querySelector(".settings-button") as HTMLButtonElement;
 settingsButton.addEventListener("click", () => {

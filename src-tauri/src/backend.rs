@@ -231,6 +231,10 @@ struct Inner {
     activity: String,
     /// When `activity` last changed; a stale activity text is not "thinking".
     activity_at: u64,
+    /// Last `agent.status` activity code (a short label such as "online").
+    activity_code: Option<String>,
+    /// Pending approvals in the last `approvals.snapshot`, when one arrived.
+    pending_approvals: Option<i64>,
     history: Vec<Message>,
     index: HashMap<String, usize>,
     history_dirty: bool,
@@ -297,6 +301,8 @@ impl Backend {
                 state: json!({}),
                 activity: String::new(),
                 activity_at: 0,
+                activity_code: None,
+                pending_approvals: None,
                 history,
                 index,
                 history_dirty: false,
@@ -695,6 +701,12 @@ impl Backend {
                     inner.activity = activity;
                     inner.activity_at = now_ms();
                 }
+                inner.pending_approvals = c.get("pending_approvals").and_then(Value::as_i64);
+                inner.activity_code = c
+                    .pointer("/stats/last_activity_code")
+                    .and_then(Value::as_str)
+                    .filter(|code| code.len() <= 40 && code.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || ch == '.'))
+                    .map(str::to_string);
                 if let Some(list) = c.get("messages").and_then(Value::as_array) {
                     let Inner { history, index, .. } = &mut *inner;
                     if merge_messages(history, index, run_id, list) {
@@ -774,6 +786,8 @@ impl Backend {
             "state": inner.state,
             "activity": inner.activity,
             "activity_at": inner.activity_at,
+            "activity_code": inner.activity_code,
+            "pending_approvals": inner.pending_approvals,
             "messages": messages,
             "image": inner.image,
             "avatar": inner.endo_avatar.as_ref().map(|src| json!({ "kind": "image", "src": src })),

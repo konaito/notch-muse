@@ -126,5 +126,44 @@ window.__runTests = async function () {
   document.querySelector(".settings-button").click();
   await sleep(50);
   results.push({ name: "settings toggles reading the official app's data", ok: offByDefault && set?.args.settings.official_app_data === true && !visible(sheet), detail: { offByDefault, set: set?.args } });
+
+  // ---------- Right side: activity, approvals, unread ----------
+  const rightLabel = () => document.querySelector(".status-text").textContent;
+  close();
+  await sleep(600);
+  await update({ state: { connection: "connected" }, activity_code: "waiting_for_subagents", pending_approvals: 0 });
+  const activityLabel = rightLabel();
+  const busy = island.dataset.status;
+  await update({ activity_code: "online" });
+  const idleLabel = rightLabel();
+  results.push({ name: "right side shows Muse's activity", ok: activityLabel === "サブエージェント待ち" && busy === "thinking" && idleLabel === "待機中", detail: { activityLabel, busy, idleLabel } });
+
+  // A reply that reached another device marks unread; approvals take priority over it.
+  snap.messages = [...snap.messages, { key: "t:other", role: "muse", text: "ほかの端末への返事", status: "done", at: 200, mine: false }];
+  await update({});
+  const unreadStatus = island.dataset.status;
+  await update({ pending_approvals: 2 });
+  const approvalStatus = island.dataset.status;
+  const approvalLabel = rightLabel();
+  const badge = document.querySelector(".status").dataset.count;
+  const before = calls("open_muse").length;
+  const st = document.querySelector(".status-text");
+  st.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+  st.click();
+  await sleep(50);
+  results.push({ name: "approvals outrank unread and open Muse", ok: unreadStatus === "unread" && approvalStatus === "approval" && approvalLabel === "承認待ち 2件" && badge === "2" && calls("open_muse").length === before + 1, detail: { unreadStatus, approvalStatus, approvalLabel, badge } });
+
+  // Opening the panel at the bottom clears unread.
+  await update({ pending_approvals: 0 });
+  const stillUnread = island.dataset.status;
+  open();
+  await sleep(600);
+  const afterOpen = island.dataset.status;
+  // A reply to this Mac does not mark unread.
+  close();
+  await sleep(600);
+  snap.messages = [...snap.messages, { key: "t:mine", role: "muse", text: "この Mac への返事", status: "done", at: 300, mine: true }];
+  await update({});
+  results.push({ name: "unread clears when seen; this Mac's replies do not mark it", ok: stillUnread === "unread" && afterOpen !== "unread" && island.dataset.status !== "unread", detail: { stillUnread, afterOpen, now: island.dataset.status } });
   return results;
 };
