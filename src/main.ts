@@ -18,7 +18,7 @@ type Snapshot = {
   messages: Message[];
   image: string | null;
   geometry?: { notch_width: number; notch_height: number; has_notch: boolean };
-  dev?: { force?: string | null };
+  dev?: { force?: string | null; bench?: string | null; render?: string | null };
   hotkey?: string;
   hotkey_ok?: boolean;
 };
@@ -40,6 +40,8 @@ const PEEK_MS = 6500;
 const COLLAPSE_DELAY_MS = 450;
 const HOVER_OPEN_DELAY_MS = 90;
 
+/** Set in bench mode: never make the panel key, so measuring cannot take focus. */
+let benchMode = false;
 let notchW = 220;
 let notchH = 38;
 let mode: Mode = "collapsed";
@@ -83,7 +85,10 @@ function sizeFor(m: Mode): { w: number; h: number; ear: number } {
   }
 }
 
-const uiEvent = (name: string) => void invoke("ui_event", { name }).catch(() => {});
+// Not written in bench mode: the log is for reading the user's own hover and key use.
+const uiEvent = (name: string) => {
+  if (!benchMode) void invoke("ui_event", { name }).catch(() => {});
+};
 
 function setMode(next: Mode) {
   if (forced) next = forced;
@@ -96,6 +101,7 @@ function setMode(next: Mode) {
   const growing = size.w >= prev.w && size.h >= prev.h;
   window.clearTimeout(frameTimer);
   const apply = () => {
+    lastApplyAt = performance.now();
     island.classList.remove("collapsed", "peek", "expanded");
     island.classList.add(next);
     const root = document.documentElement.style;
@@ -120,11 +126,13 @@ function setMode(next: Mode) {
   }
 }
 
+export let lastApplyAt = 0;
+
 function open(focus: boolean) {
   window.clearTimeout(collapseTimer);
   setMode("expanded");
   if (focus) {
-    void invoke("focus_panel");
+    if (!benchMode) void invoke("focus_panel");
     setTimeout(() => input.focus(), 30);
   }
 }
@@ -344,6 +352,10 @@ form.addEventListener("submit", async (event) => {
   if (!text) return;
   input.value = "";
   try {
+    if (benchMode) {
+      benchSend(text);
+      return;
+    }
     await invoke("send_chat", { text });
     uiEvent("send:ok");
   } catch (error) {
@@ -406,4 +418,133 @@ async function main() {
   });
 }
 
-void main();
+// ---------- Bench mode (MUSE_NOTCH_BENCH=<label>) ----------
+// Scripted, mouse-free measurements of requestAnimationFrame intervals while
+// the real panel animates. Results go to <app data>/bench/<label>-<ms>.json.
+
+let benchSeq = 0;
+function benchSend(text: string) {
+  if (!snapshot) return;
+  benchSeq += 1;
+  const at = Date.now();
+  apply({ ...snapshot, messages: [...snapshot.messages, { key: `bench:${benchSeq}`, role: "you", text, status: "sent", at }] });
+}
+
+function benchStreamChunk(key: string, text: string, done: boolean) {
+  if (!snapshot) return;
+  const others = snapshot.messages.filter((m) => m.key !== key);
+  apply({ ...snapshot, activity: done ? "" : "考え中", messages: [...others, { key, role: "muse", text, status: done ? "done" : "streaming", at: Date.now(), mine: true }] });
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function recordFrames(ms: number): Promise<number[]> {
+  return new Promise((resolve) => {
+    const stamps: number[] = [];
+    const start = performance.now();
+    const tick = (t: number) => {
+      stamps.push(t);
+      if (t - start < ms) requestAnimationFrame(tick);
+      else resolve(stamps);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+type Run = { intervals: number[]; latency_ms?: number | null; focus_ms?: number | null };
+
+async function measure(trigger: () => void | Promise<void>, ms: number, opts: { waitFocus?: boolean } = {}): Promise<Run> {
+  const t0 = performance.now();
+  const before = lastApplyAt;
+  let focusAt: number | null = null;
+  const onFocus = () => (focusAt = performance.now());
+  if (opts.waitFocus) input.addEventListener("focus", onFocus, { once: true });
+  const framesP = recordFrames(ms);
+  await trigger();
+  const stamps = await framesP;
+  const intervals = stamps.slice(1).map((t, i) => t - stamps[i]);
+  // First frame drawn after the island's class changed: when motion starts.
+  const applied = lastApplyAt !== before ? lastApplyAt : null;
+  const firstFrame = applied === null ? null : stamps.find((t) => t >= applied) ?? null;
+  input.removeEventListener("focus", onFocus);
+  return {
+    intervals,
+    latency_ms: firstFrame === null ? null : firstFrame - t0,
+    focus_ms: opts.waitFocus ? (focusAt === null ? null : focusAt - t0) : undefined,
+  };
+}
+
+async function runBench(label: string, runs = 5) {
+  benchMode = true;
+  forced = null;
+  const ops: Record<string, Run[]> = { open: [], close: [], hover: [], hotkey: [], send: [], stream: [] };
+  const settle = async () => {
+    close();
+    await sleep(900);
+  };
+  await sleep(1500);
+  for (let run = 0; run < runs; run++) {
+    await settle();
+    // Windows cover the motion only: after it ends WebKit stops drawing and
+    // throttles rAF (visually idle), which would count frames nobody sees.
+    const motion = spring.ms + 120;
+    ops.open.push(await measure(() => open(false), motion));
+    await sleep(300);
+    ops.close.push(await measure(() => close(), motion));
+    await sleep(400);
+    ops.hover.push(await measure(() => invoke("bench_emit", { event: "hover_in" }), motion + HOVER_OPEN_DELAY_MS));
+    await invoke("bench_emit", { event: "hover_out" });
+    await sleep(1200);
+    await settle();
+    ops.hotkey.push(await measure(() => invoke("bench_emit", { event: "hotkey" }), motion, { waitFocus: true }));
+    await settle();
+    open(false);
+    await sleep(900);
+    ops.send.push(
+      await measure(() => {
+        input.value = `計測 ${run}`;
+        form.requestSubmit();
+      }, 400),
+    );
+    const key = `bench-reply:${run}`;
+    const reply = "はい、届いています。ノッチの中で返事が流れてくる様子を測っています。もう少し続きます。これで最後です。";
+    ops.stream.push(
+      await measure(async () => {
+        for (let i = 1; i <= 6; i++) {
+          benchStreamChunk(key, reply.slice(0, Math.ceil((reply.length * i) / 6)), i === 6);
+          await sleep(400);
+        }
+      }, 2600),
+    );
+  }
+  await settle();
+  const refreshMs = 1000 / 120;
+  const pct = (xs: number[], p: number) => {
+    const s = [...xs].sort((a, b) => a - b);
+    return s.length ? s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))] : null;
+  };
+  const summary: Record<string, unknown> = {};
+  for (const [name, list] of Object.entries(ops)) {
+    const all = list.flatMap((r) => r.intervals);
+    summary[name] = {
+      runs: list.length,
+      frames: all.length,
+      p50_ms: pct(all, 50),
+      p95_ms: pct(all, 95),
+      max_ms: Math.max(...all),
+      dropped: all.filter((x) => x > refreshMs * 1.5).length,
+      missed_vsyncs: all.reduce((n, x) => n + Math.max(0, Math.round(x / refreshMs) - 1), 0),
+      latency_ms: list.map((r) => r.latency_ms ?? null),
+      focus_ms: list.some((r) => r.focus_ms !== undefined) ? list.map((r) => r.focus_ms ?? null) : undefined,
+      per_run_max_ms: list.map((r) => Math.max(...r.intervals)),
+    };
+  }
+  const renderCheck = await invoke("render_status").catch(() => null);
+  const body = JSON.stringify({ label, render_check: renderCheck, at: new Date().toISOString(), refresh_hz: 120, spring_ms: spring.ms, render: snapshot?.dev?.render ?? null, summary, raw: ops });
+  await invoke("bench_done", { label, body });
+}
+
+void main().then(() => {
+  const label = snapshot?.dev?.bench;
+  if (label) void runBench(label);
+});

@@ -79,6 +79,55 @@ fn ui_event(name: String, app: AppHandle) {
     }
 }
 
+/// Reads back whether the WebKit render tuning took effect.
+#[tauri::command]
+async fn render_status(app: AppHandle) -> Value {
+    #[cfg(target_os = "macos")]
+    {
+        let (tx, rx) = std::sync::mpsc::channel();
+        if let Some(window) = app.get_webview_window(LABEL) {
+            let _ = window.with_webview(move |webview| {
+                let _ = tx.send(notch::render_status(webview.inner() as *mut objc2::runtime::AnyObject));
+            });
+        }
+        return rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or(json!(null));
+    }
+    #[allow(unreachable_code)]
+    json!(null)
+}
+
+/// Bench mode: emits the same events the tracking area and hotkey emit.
+#[tauri::command]
+fn bench_emit(event: String, app: AppHandle, state: tauri::State<AppState>) -> Result<(), String> {
+    if state.dev.get("bench").map(Value::is_null).unwrap_or(true) {
+        return Err("bench mode is off".into());
+    }
+    match event.as_str() {
+        "hover_in" => app.emit("notch://hover", true),
+        "hover_out" => app.emit("notch://hover", false),
+        "hotkey" => app.emit("notch://hotkey", ()),
+        _ => return Err("unknown bench event".into()),
+    }
+    .map_err(|e| e.to_string())
+}
+
+/// Bench mode: saves the results and quits.
+#[tauri::command]
+fn bench_done(label: String, body: String, app: AppHandle, state: tauri::State<AppState>) -> Result<(), String> {
+    if state.dev.get("bench").map(Value::is_null).unwrap_or(true) {
+        return Err("bench mode is off".into());
+    }
+    if !label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err("bad label".into());
+    }
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("bench");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    std::fs::write(dir.join(format!("{label}-{ms}.json")), body).map_err(|e| e.to_string())?;
+    app.exit(0);
+    Ok(())
+}
+
 #[tauri::command]
 fn get_snapshot(state: tauri::State<AppState>) -> Value {
     let mut snapshot = state.backend.snapshot();
@@ -163,6 +212,15 @@ fn make_panel(app: &AppHandle) {
     panel.order_front_regardless();
 }
 
+/// How hard WebKit may draw: "full" unless MUSE_NOTCH_RENDER says otherwise (for benches).
+fn render_mode() -> String {
+    match std::env::var("MUSE_NOTCH_RENDER").ok().as_deref() {
+        Some("default") => "default".into(),
+        Some("no60") => "no60".into(),
+        _ => "full".into(),
+    }
+}
+
 fn gadget_dir() -> PathBuf {
     std::env::var_os("MUSE_GADGET_DIR")
         .map(PathBuf::from)
@@ -218,7 +276,7 @@ pub fn run() {
                 })
                 .build(),
         )
-        .invoke_handler(tauri::generate_handler![get_snapshot, send_chat, set_frame, focus_panel, release_panel, ui_event])
+        .invoke_handler(tauri::generate_handler![get_snapshot, send_chat, set_frame, focus_panel, release_panel, ui_event, bench_emit, bench_done, render_status])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -230,6 +288,8 @@ pub fn run() {
             migrate_from_old_name(&data_dir);
             let dev = json!({
                 "force": std::env::var("MUSE_NOTCH_FORCE").ok(),
+                "bench": std::env::var("MUSE_NOTCH_BENCH").ok(),
+                "render": render_mode(),
             });
             let backend = Backend::new(gadget_dir(), data_dir, std::env::var("MUSE_NOTCH_DEV_SEND").ok());
             backend.start(app.handle().clone());
@@ -239,6 +299,10 @@ pub fn run() {
             place(app.handle(), geometry, geometry.notch_width + 2.0 * 44.0 + 2.0 * 8.0, geometry.notch_height)?;
             #[cfg(target_os = "macos")]
             make_panel(app.handle());
+            #[cfg(target_os = "macos")]
+            if let Some(window) = app.get_webview_window(LABEL) {
+                notch::tune_webview(&window, &render_mode());
+            }
 
             let hotkey_ok = app.global_shortcut().register(HOTKEY).is_ok();
             app.state::<AppState>().hotkey_ok.store(hotkey_ok, std::sync::atomic::Ordering::SeqCst);
