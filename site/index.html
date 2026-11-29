@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NotchMuse — Let Muse live in your Mac’s notch (unofficial, open source)</title>
+  <meta name="description" content="NotchMuse is an unofficial, open-source macOS app that lets Muse live in your MacBook’s notch. Not affiliated with Meta. Only the source is published; you build it on your own Mac.">
+  <meta name="theme-color" content="#ffffff">
+  <link rel="canonical" href="https://konaito.github.io/notch-muse/">
+  <link rel="alternate" hreflang="ja" href="https://konaito.github.io/notch-muse/?lang=ja">
+  <link rel="alternate" hreflang="en" href="https://konaito.github.io/notch-muse/?lang=en">
+  <link rel="alternate" hreflang="x-default" href="https://konaito.github.io/notch-muse/">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="NotchMuse">
+  <meta property="og:title" content="NotchMuse — Let Muse live in your Mac’s notch (unofficial, open source)">
+  <meta property="og:description" content="An unofficial, open-source macOS app that lets Muse live in your MacBook’s notch. Not affiliated with Meta. Only the source is published; you build it on your own Mac.">
+  <meta property="og:url" content="https://konaito.github.io/notch-muse/">
+  <meta property="og:image" content="https://konaito.github.io/notch-muse/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="A black notch shape and the NotchMuse headline">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:locale:alternate" content="ja_JP">
+  <meta name="twitter:card" content="summary_large_image">
+
+  <script src="main.js" defer></script>
+</head>
+<body>
+  <!-- The page's own notch. Hover, tap or ⌃⌥M opens it; sections below drive it while scrolling. -->
+  <div class="notch-stage" aria-hidden="false">
+    <button class="notch" id="notch" type="button" data-state="closed" data-status="idle" aria-expanded="false" aria-controls="notch-panel">
+      <span class="notch-bar">
+        <span class="notch-avatar" aria-hidden="true"></span>
+        <span class="notch-status">
+          <span class="notch-status-dot" aria-hidden="true"></span>
+          <span class="notch-status-text" id="notch-status-text">Idle</span>
+        </span>
+      </span>
+      <span class="notch-peek" id="notch-peek"></span>
+      <span class="notch-panel" id="notch-panel">
+        <span class="notch-thread">
+          <span class="msg msg-you">
+            <span lang="ja">今週末、雨でも楽しめる都内の過ごし方を3つ、短く教えて</span>
+            <span lang="en">Three things to do in Tokyo this weekend, even if it rains. Keep it short.</span>
+          </span>
+          <span class="msg msg-muse">
+            <span lang="ja">美術館をはしごする、屋内の市場で食べ歩く、映画館で一本見る。どれも駅から近い場所を選べば、傘はほとんど要りません。</span>
+            <span lang="en">Hop between museums, graze an indoor market, or catch a film. Pick places near a station and you will barely need an umbrella.</span>
+          </span>
+          <span class="msg msg-you">
+            <span lang="ja">さっきの2つめって予約いる？</span>
+            <span lang="en">Does the second one need a booking?</span>
+          </span>
+          <span class="msg-source">
+            <span lang="ja">スマホから</span>
+            <span lang="en">From your phone</span>
+          </span>
+          <span class="msg msg-muse">
+            <span lang="ja">予約は要りません。昼どきは混むので、11時前に着くと座れます。</span>
+            <span lang="en">No booking needed. It gets busy at lunch, so arrive before 11 to get a seat.</span>
+          </span>
+        </span>
+        <span class="notch-input">
+          <span class="notch-input-text">
+            <span lang="ja">Muse に話しかける</span>
+            <span lang="en">Message Muse</span>
+          </span>
+          <kbd>⌃⌥M</kbd>
+        </span>
+      </span>
+      <span class="visually-hidden">
+        <span lang="ja">ノッチを開く・閉じる</span>
+        <span lang="en">Open or close the notch</span>
+      </span>
+    </button>
+  </div>
+
+  <header class="topbar">
+    <a class="wordmark" href="./">NotchMuse</a>
+    <nav class="topnav">
+      <a href="https://github.com/konaito/notch-muse">GitHub</a>
+      <span class="lang-switch" role="group" aria-label="Language">
+        <button class="lang-option" type="button" data-lang="en" lang="en">English</button>
+        <span class="lang-sep" aria-hidden="true">|</span>
+        <button class="lang-option" type="button" data-lang="ja" lang="ja">日本語</button>
+      </span>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero">
+      <p class="eyebrow">
+        <span lang="ja">非公式・オープンソースの macOS アプリ</span>
+        <span lang="en">An unofficial, open-source macOS app</span>
+      </p>
+      <h1>
+        <span lang="ja">Mac のノッチに、<br>Muse を住ませよう。</span>
+        <span lang="en">Let Muse live<br>in your Mac’s notch.</span>
+      </h1>
+      <p class="lead">
+        <span lang="ja">NotchMuse は、AI エージェントの Muse を MacBook のノッチに置くアプリです。カーソルを乗せればそのまま話せて、スマホで話した続きも同じ会話に届きます。</span>
+        <span lang="en">NotchMuse puts Muse, the AI agent, in your MacBook’s notch. Point at it and start talking. Replies from your phone land in the same conversation.</span>
+      </p>
+      <div class="actions">
+        <a class="button button-primary" href="https://github.com/konaito/notch-muse">
+          <span lang="ja">ソースを見る（GitHub）</span>
+          <span lang="en">View the source on GitHub</span>
+        </a>
+        <a class="button button-secondary" href="#build">
+          <span lang="ja">ビルドの手順</span>
+          <span lang="en">How to build</span>
+        </a>
+      </div>
+      <p class="disclaimer">
+        <span lang="ja">NotchMuse は Meta とは無関係の非公式アプリです。Meta が作ったものでも、認めたものでもありません。</span>
+        <span lang="en">NotchMuse is an unofficial app, not affiliated with Meta. It is not made or endorsed by Meta.</span>
+      </p>
+      <p class="hint">
+        <span lang="ja"><span class="hint-hover">ページの上のノッチにカーソルを乗せてみてください。</span><span class="hint-touch">ページの上のノッチをタップしてみてください。</span></span>
+        <span lang="en"><span class="hint-hover">Try pointing at the notch at the top of this page.</span><span class="hint-touch">Try tapping the notch at the top of this page.</span></span>
+      </p>
+    </section>
+
+    <section class="features" aria-labelledby="features-title">
+      <h2 class="section-title" id="features-title">
+        <span lang="ja">ノッチにいると、こう変わります</span>
+        <span lang="en">What changes when Muse lives up there</span>
+      </h2>
+
+      <article class="feature" data-demo="open">
+        <p class="feature-index">01</p>
+        <div class="feature-body">
+          <h3>
+            <span lang="ja">手を止めずに聞けます</span>
+            <span lang="en">Ask without leaving what you are doing</span>
+          </h3>
+          <p>
+            <span lang="ja">ノッチにカーソルを乗せるか <kbd>⌃⌥M</kbd> を押すと、ノッチがそのまま会話の欄に広がります。開いたらすぐ打てるので、Muse のウィンドウを探しに行かずに済みます。</span>
+            <span lang="en">Point at the notch or press <kbd>⌃⌥M</kbd> and it grows into a conversation. You can type the moment it opens, so there is no window to hunt for.</span>
+          </p>
+        </div>
+      </article>
+
+      <article class="feature" data-demo="unread">
+        <p class="feature-index">02</p>
+        <div class="feature-body">
+          <h3>
+            <span lang="ja">スマホの続きが、Mac に出ます</span>
+            <span lang="en">Pick up on your Mac where your phone left off</span>
+          </h3>
+          <p>
+            <span lang="ja">外でスマホの Muse と話した返事も、Mac の同じ会話に届きます。まだ見ていない返事があると、ノッチの右に「新着」と出ます。</span>
+            <span lang="en">Replies from a chat on your phone arrive in the same conversation on your Mac. If you have not seen one yet, the right side of the notch says “New”.</span>
+          </p>
+        </div>
+      </article>
+
+      <article class="feature" data-demo="caption">
+        <p class="feature-index">03</p>
+        <div class="feature-body">
+          <h3>
+            <span lang="ja">Muse のほうから、ノッチに出してくれます</span>
+            <span lang="en">Muse can put things in the notch for you</span>
+          </h3>
+          <p>
+            <span lang="ja">返事が届くと、ノッチの下に1〜2行だけ出て、少しすると戻ります。「ノッチに『集中タイム』って出しておいて」と頼めば、Muse がその文字を出します。</span>
+            <span lang="en">When a reply arrives, a line or two peeks out under the notch and then tucks back in. Ask Muse to “show ‘Focus time’ in the notch” and it does.</span>
+          </p>
+        </div>
+      </article>
+
+      <article class="feature" data-demo="thinking">
+        <p class="feature-index">04</p>
+        <div class="feature-body">
+          <h3>
+            <span lang="ja">いま何をしているかが、横目で分かります</span>
+            <span lang="en">See what Muse is up to at a glance</span>
+          </h3>
+          <p>
+            <span lang="ja">ノッチの右に、待機中か考え中か、承認待ちが何件あるかを出します。左の顔を押すと、いつもの Muse アプリが開きます。</span>
+            <span lang="en">The right side shows whether Muse is idle or thinking, and how many things wait for your approval. Click the face on the left to open the usual Muse app.</span>
+          </p>
+        </div>
+      </article>
+    </section>
+
+    <section class="build" id="build" aria-labelledby="build-title">
+      <h2 class="section-title" id="build-title">
+        <span lang="ja">自分の Mac でビルドして使います</span>
+        <span lang="en">Build it on your own Mac</span>
+      </h2>
+      <p class="section-lead">
+        <span lang="ja">NotchMuse が配るのはソースだけです。ビルド済みのアプリは配っていません。Muse Gadget SDK の規約が、ビルドしたものを広く配ることを制限しているためです。自分の Mac でビルドし、自分の Muse アカウントで作った SDK トークンでつなぎます。</span>
+        <span lang="en">NotchMuse publishes only its source. There is no prebuilt app, because the Muse Gadget SDK terms restrict distributing built copies publicly. You build it on your own Mac and connect it with an SDK token from your own Muse account.</span>
+      </p>
+
+      <div class="build-grid">
+        <div class="build-col">
+          <h3>
+            <span lang="ja">必要なもの</span>
+            <span lang="en">You need</span>
+          </h3>
+          <ul class="plain-list">
+            <li>
+              <span lang="ja">ノッチのある Mac と macOS 14 以降</span>
+              <span lang="en">A Mac with a notch, macOS 14 or later</span>
+            </li>
+            <li>
+              <span lang="ja">Muse のアカウントと、Muse アプリを入れたスマホ（iPhone か Android）</span>
+              <span lang="en">A Muse account and the Muse app on your phone (iPhone or Android)</span>
+            </li>
+            <li>
+              <span lang="ja">自分の SDK トークン。<a href="https://gadgets.muse.ai/settings/sdk-tokens">gadgets.muse.ai/settings/sdk-tokens</a> で作ります</span>
+              <span lang="en">Your own SDK token, created at <a href="https://gadgets.muse.ai/settings/sdk-tokens">gadgets.muse.ai/settings/sdk-tokens</a></span>
+            </li>
+            <li>
+              <span lang="ja">Xcode Command Line Tools、Rust、bun、uv</span>
+              <span lang="en">Xcode Command Line Tools, Rust, bun and uv</span>
+            </li>
+          </ul>
+        </div>
+
+        <div class="build-col">
+          <h3>
+            <span lang="ja">ビルドと導入</span>
+            <span lang="en">Build and install</span>
+          </h3>
+          <pre class="code"><code>git clone https://github.com/konaito/notch-muse.git
+cd notch-muse
+scripts/install.sh</code></pre>
+          <p class="note">
+            <span lang="ja">道具がそろっているかを確かめ、ビルドと署名をして、<code>~/Applications</code> に置いて起動します。起動したらノッチを広げ、画面の案内に沿ってトークンを貼り、スマホの Muse アプリから Bluetooth でペアリングします。</span>
+            <span lang="en">It checks your tools, builds and signs the app, puts it in <code>~/Applications</code> and starts it. Then open the notch, paste your token and pair from the Muse app on your phone over Bluetooth, following the on-screen steps.</span>
+          </p>
+          <p class="note">
+            <a lang="ja" href="https://github.com/konaito/notch-muse/blob/main/README.ja.md">詳しい手順は README にあります</a>
+            <a lang="en" href="https://github.com/konaito/notch-muse#readme">Full steps are in the README</a>
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section class="terms" aria-labelledby="terms-title">
+      <h2 class="section-title" id="terms-title">
+        <span lang="ja">使う前に</span>
+        <span lang="en">Before you start</span>
+      </h2>
+      <dl class="terms-list">
+        <div class="terms-row">
+          <dt>
+            <span lang="ja">規約</span>
+            <span lang="en">Terms</span>
+          </dt>
+          <dd>
+            <span lang="ja">SDK トークンは自分のアカウント専用で、個人的で非営利の用途に限られます。ビルドしたアプリを人に配ったり、トークンを入れたまま渡したりしないでください。使う前に <a href="https://gadgets.muse.ai/sdk-terms">Gadget SDK Terms</a> の原文を読んでください。</span>
+            <span lang="en">An SDK token is for your own account and for personal, non-commercial use. Do not hand out built copies of the app or anything with your token inside. Read the <a href="https://gadgets.muse.ai/sdk-terms">Gadget SDK Terms</a> before you start.</span>
+          </dd>
+        </div>
+        <div class="terms-row">
+          <dt>
+            <span lang="ja">データ</span>
+            <span lang="en">Data</span>
+          </dt>
+          <dd>
+            <span lang="ja">会話は、Muse Gadget SDK の暗号化されたセッションで Muse のサーバーとこの Mac のあいだを行き来します。NotchMuse が会話をほかの場所へ送ることはありません。トークンは macOS のキーチェーンに保存します。</span>
+            <span lang="en">Conversations travel between Muse’s servers and your Mac over the Muse Gadget SDK’s encrypted session. NotchMuse sends them nowhere else. Your token is stored in the macOS Keychain.</span>
+          </dd>
+        </div>
+        <div class="terms-row">
+          <dt>
+            <span lang="ja">リスク</span>
+            <span lang="en">Risks</span>
+          </dt>
+          <dd>
+            <span lang="ja">返事の受け取りに、SDK が公開していない仕組みを使っています。Muse Gadget SDK には製品としての保証もありません。Muse 側の変更で、予告なく動かなくなることがあります。詳しくは <a href="https://github.com/konaito/notch-muse/blob/main/README.ja.md">README</a> のリスクの節を読んでください。</span>
+            <span lang="en">Replies arrive through a mechanism the SDK does not publish, and the Muse Gadget SDK is not a supported product. A change on Muse’s side can stop it working without notice. See the Risks section of the <a href="https://github.com/konaito/notch-muse#readme">README</a>.</span>
+          </dd>
+        </div>
+      </dl>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <p>
+      <span lang="ja">NotchMuse は Meta とは無関係の非公式アプリです。Muse は Meta の製品の名前です。ソースは Apache License 2.0 で公開しています。</span>
+      <span lang="en">NotchMuse is an unofficial app, not affiliated with Meta. Muse is the name of Meta’s product. The source is published under the Apache License 2.0.</span>
+    </p>
+    <p class="footer-links">
+      <a href="https://github.com/konaito/notch-muse">GitHub</a>
+      <a href="https://gadgets.muse.ai/sdk-terms">Gadget SDK Terms</a>
+      <a href="https://gadgets.muse.ai/settings/sdk-tokens">SDK tokens</a>
+    </p>
+  </footer>
+</body>
+</html>
