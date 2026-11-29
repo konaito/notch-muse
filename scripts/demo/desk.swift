@@ -11,6 +11,8 @@
 //   desk front                       bundle id of the frontmost app
 //   desk input-source [ID]           print the current keyboard input source, or select one
 //   desk ascii-input                 select an ASCII keyboard layout; prints the previous source id
+//   desk focused-role BUNDLE_ID      AX role of the app's focused element ("" when none); works for
+//                                    non-activating panels, which take the keyboard without the app coming forward
 import AppKit
 import Carbon
 import CoreGraphics
@@ -152,6 +154,16 @@ case "input-source":
   } else {
     print(inputSourceID(TISCopyCurrentKeyboardInputSource().takeRetainedValue()))
   }
+case "focused-role":
+  guard args.count > 1, let app = NSRunningApplication.runningApplications(withBundleIdentifier: args[1]).first else {
+    fail("focused-role: app not running")
+  }
+  let ax = AXUIElementCreateApplication(app.processIdentifier)
+  var element: CFTypeRef?, role: CFTypeRef?
+  if AXUIElementCopyAttributeValue(ax, kAXFocusedUIElementAttribute as CFString, &element) == .success {
+    AXUIElementCopyAttributeValue(element as! AXUIElement, kAXRoleAttribute as CFString, &role)
+  }
+  print(role as? String ?? "")
 case "ascii-input":
   print(inputSourceID(TISCopyCurrentKeyboardInputSource().takeRetainedValue()))
   TISSelectInputSource(TISCopyCurrentASCIICapableKeyboardLayoutInputSource().takeRetainedValue())
