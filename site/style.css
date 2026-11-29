@@ -263,12 +263,10 @@ kbd {
   color: var(--notch-foreground);
 }
 .msg-source {
-  align-self: flex-end;
-  margin-top: calc(var(--space-2) * -1);
+  margin-bottom: calc(var(--space-2) * -1);
   font-size: var(--text-sm);
   color: var(--notch-muted-foreground);
 }
-.notch-thread .msg-you:nth-child(3) { order: 0; }
 
 .notch-input {
   display: flex;
