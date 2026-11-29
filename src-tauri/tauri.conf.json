@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Muse",
+  "productName": "MacMuse",
   "version": "0.1.0",
-  "identifier": "jp.konaito.muse-notch",
+  "identifier": "jp.konaito.macmuse",
   "build": {
     "beforeDevCommand": "bun run dev",
     "devUrl": "http://localhost:1420",
@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "notch",
-        "title": "Muse",
+        "title": "MacMuse",
         "width": 300,
         "height": 38,
         "x": 0,

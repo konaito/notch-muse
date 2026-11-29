@@ -8,7 +8,7 @@ let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as
 for w in list {
   let owner = w[kCGWindowOwnerName as String] as? String ?? ""
   let b = w[kCGWindowBounds as String] as! [String: Any]
-  if owner == "Muse" || (owner == "Window Server" && (b["Y"] as! Double) == 0 && (b["Height"] as! Double) < 60) {
+  if owner == "MacMuse" || (owner == "Window Server" && (b["Y"] as! Double) == 0 && (b["Height"] as! Double) < 60) {
     let x = b["X"] as! Double, width = b["Width"] as! Double
     print("\(owner) layer=\(w[kCGWindowLayer as String]!) x=\(x) y=\(b["Y"]!) w=\(width) h=\(b["Height"]!) center=\(x + width / 2)")
   }

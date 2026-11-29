@@ -36,23 +36,24 @@ Muse がこの Mac のノッチに住む Tauri v2 アプリです。ノッチの
 
 ## 裏側との関係
 
+- アプリ名は MacMuse です。Meta 公式の Muse アプリ（`/Applications/Muse.app`）と見分けられるよう、表示名と bundle id（`jp.konaito.macmuse`）を分けています。
 - アプリは `~/Documents/muse-gadget-macos/.venv/bin/muse-mac run --no-browser --name MacMuse` を絶対パスで起動します。場所は環境変数 `MUSE_GADGET_DIR` で変えられます。
 - ガジェットの標準出力の `Preview:` 行から、ポートと起動ごとのトークンを読みます。トークンはアプリのメモリの中だけに置き、ログ、ファイル、画面には出しません。
 - 同じペアリングでガジェットを2つ動かすと、トークンの更新がぶつかります。そのため、ほかに `muse-mac run` が動いているあいだは起動せず、10秒ごとに確かめます。アプリが前回落ちて残したガジェットは、pid ファイルを見て止めます。アプリを終了するとガジェットも止めます。
-- 会話の履歴は `~/Library/Application Support/jp.konaito.muse-notch/history.json`（権限 0600）に保存します。最大2000件です。Muse が送った最後の画像は同じ場所の `avatar.png` に残します。
+- 会話の履歴は `~/Library/Application Support/jp.konaito.macmuse/history.json`（権限 0600）に保存します。最大2000件です。Muse が送った最後の画像は同じ場所の `avatar.png` に残します。
 
 ## ビルドと導入
 
 ```sh
 bun install
 APPLE_SIGNING_IDENTITY="Apple Development" bun run tauri build
-cp -R src-tauri/target/release/bundle/macos/Muse.app ~/Applications/
-open -g ~/Applications/Muse.app
+cp -R src-tauri/target/release/bundle/macos/MacMuse.app ~/Applications/
+open -g ~/Applications/MacMuse.app
 ```
 
 署名は手元の Apple Development 証明書で行います。ad-hoc 署名だとビルドのたびに署名が変わり、macOS の「書類フォルダへのアクセス」の許可がやり直しになります。許可されるまで、裏側のガジェットは `~/Documents` の中で止まったままになります。
 
-`~/Applications` などに置いた .app を起動すると、ログイン時の起動が `~/Library/LaunchAgents/Muse.plist` に登録されます。`target/` の中から起動したときは登録しません。
+`~/Applications` などに置いた .app を起動すると、ログイン時の起動が `~/Library/LaunchAgents/MacMuse.plist` に登録されます。`target/` の中から起動したときは登録しません。
 
 テストは `cd src-tauri && cargo test` です。
 
@@ -68,5 +69,5 @@ open -g ~/Applications/Muse.app
 確認用のスクリプトが2つあります。
 
 - `scripts/gadget-state.sh` は、動いているガジェットの GET /state を出します。
-- `~/Library/Application Support/jp.konaito.muse-notch/ui-events.log` には、ホバー、キーウィンドウ、形の切り替えの時刻だけが残ります。中身は残しません。
+- `~/Library/Application Support/jp.konaito.macmuse/ui-events.log` には、ホバー、キーウィンドウ、形の切り替えの時刻だけが残ります。中身は残しません。
 - `swift scripts/notch-window.swift` は、ノッチの位置と Muse の窓の layer と位置を並べて出します。画面収録の権限は要りません。

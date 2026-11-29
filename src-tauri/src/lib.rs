@@ -187,6 +187,19 @@ fn ensure_autostart(app: &AppHandle) {
     }
 }
 
+/// The app was first built as "Muse" (jp.konaito.muse-notch), a name that clashed
+/// with Meta's own Muse app. Carry the saved conversation and character over once.
+fn migrate_from_old_name(data_dir: &std::path::Path) {
+    let old = dirs_home().join("Library/Application Support/jp.konaito.muse-notch");
+    if !old.is_dir() || data_dir.join("history.json").exists() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(data_dir);
+    for name in ["history.json", "avatar.png"] {
+        let _ = std::fs::copy(old.join(name), data_dir.join(name));
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -214,6 +227,7 @@ pub fn run() {
 
             let geometry = notch::read();
             let data_dir = app.path().app_data_dir()?;
+            migrate_from_old_name(&data_dir);
             let dev = json!({
                 "force": std::env::var("MUSE_NOTCH_FORCE").ok(),
             });

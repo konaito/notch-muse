@@ -1,5 +1,5 @@
 [package]
-name = "muse-notch"
+name = "macmuse"
 version = "0.1.0"
 description = "Muse lives in the MacBook notch"
 authors = ["konaito"]
