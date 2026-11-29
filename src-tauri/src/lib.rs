@@ -1,4 +1,6 @@
 mod backend;
+#[allow(dead_code)] // not wired into the UI yet
+mod endo;
 mod notch;
 
 use backend::Backend;

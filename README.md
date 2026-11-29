@@ -42,6 +42,20 @@ Muse がこの Mac のノッチに住む Tauri v2 アプリです。ノッチの
 - 同じペアリングでガジェットを2つ動かすと、トークンの更新がぶつかります。そのため、ほかに `muse-mac run` が動いているあいだは起動せず、10秒ごとに確かめます。アプリが前回落ちて残したガジェットは、pid ファイルを見て止めます。アプリを終了するとガジェットも止めます。
 - 会話の履歴は `~/Library/Application Support/jp.konaito.macmuse/history.json`（権限 0600）に保存します。最大2000件です。Muse が送った最後の画像は同じ場所の `avatar.png` に残します。
 
+## 公式 Muse アプリのキャッシュの読み取り
+
+`src-tauri/src/endo.rs` は、Meta 公式の Muse アプリ（bundle id `com.meta.endo`）が `~/Library/Caches/com.meta.endo/HatchEmbedDurableCache/` に置くファイルを読みます。公式アプリのファイルは読むだけで、書き換え、移動、ロックはしません。キャッシュにある URL やパスへの通信もしません。形式は非公開なので、ファイルが無いときや形が違うときは `None` か空を返します。
+
+| 関数 | 返すもの |
+| --- | --- |
+| `avatar()` | `avatar-image.json` のアバター画像。MIME は画像の先頭の数バイトから決めます |
+| `videos()` | 状態ごとの動画のうち、この Mac にファイルがあるもの。公式アプリは動画をローカルに残していないので、2026-11-29 の時点では空です |
+| `bundled_videos()` | `/Applications/Muse.app` に同梱の `Hatch*.mp4`。利用者のアバターの動画ではありません |
+| `transcript()` | `chat-main-transcript.json` の会話を古い順に並べたもの。role の `user` を `you`、`assistant` を `muse` にします。本文の無いメッセージは飛ばします |
+| `watch(f)` | 上の3つのファイルの更新時刻と大きさを2秒ごとに見て、変わったものを `f` に渡します |
+
+`transcript()` は、公式アプリが書いている途中のファイルを読むと空を返すことがあります。呼び出し側は、空が返ったら前の値を残します。見張りは、ファイルの変更通知のクレートを使わずに2秒ごとの `stat` で行っているので、依存は増えていません。
+
 ## ビルドと導入
 
 ```sh
