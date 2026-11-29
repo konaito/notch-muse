@@ -1,9 +1,12 @@
-//! Runs the Muse gadget (muse-gadget-macos) as a child process, keeps it alive,
-//! and turns its loopback preview API into snapshots for the notch UI.
+//! Runs the Muse gadget (the vendored muse-gadget-macos in `gadget/`) as a child
+//! process, keeps it alive, and turns its loopback preview API into snapshots
+//! for the notch UI. Until a pairing exists it drives the first-run setup:
+//! SDK token (Keychain), disclosure, then `muse-mac pair`.
 //!
 //! The per-launch preview token is read from the child's stdout and kept only
 //! in this process's memory. It is never logged, written to disk or sent to
-//! the webview. Conversation history is saved to the app's own data directory.
+//! the webview. The SDK token goes from the Keychain to the child's stdin and
+//! nowhere else. Conversation history is saved to the app's own data directory.
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -23,6 +26,35 @@ use tauri::{AppHandle, Emitter};
 const MAX_HISTORY: usize = 2000;
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
 const DISPLAY_NAME: &str = "NotchMuse";
+/// What the pairing child prints once it is advertising.
+const ADD_DEVICE_PREFIX: &str = "In Muse: Settings > Devices > Add Device > ";
+
+/// Where the gadget runtime lives and which pairing and Keychain item it uses.
+#[derive(Clone, Debug)]
+pub struct GadgetConfig {
+    /// Holds `.venv/bin/muse-mac` and `Muse Mac Gadget.app` (scripts/install.sh).
+    pub dir: PathBuf,
+    /// The gadget's pairing state (`--state-dir`). Only file existence is checked here.
+    pub state_dir: PathBuf,
+    pub keychain_service: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Settings {
+    /// Read the official Muse app's local cache (avatar, transcript) and bundled videos.
+    #[serde(default)]
+    pub official_app_data: bool,
+}
+
+impl Settings {
+    /// No settings file yet: the official app's data stays off until the user turns it on.
+    pub fn load(data_dir: &Path) -> Self {
+        fs::read(data_dir.join("settings.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or(Settings { official_app_data: false })
+    }
+}
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -206,6 +238,22 @@ struct Inner {
     image: Option<String>,
     dev_send: Option<String>,
     last_emitted: String,
+    settings: Settings,
+    setup: Setup,
+}
+
+#[derive(Default)]
+struct Setup {
+    has_token: bool,
+    paired: bool,
+    /// Public BLE discovery name, shown under Add Device in the phone app.
+    gadget_name: Option<String>,
+    /// Set by the UI: advertisement mode to start `pair` with.
+    requested: Option<String>,
+    /// The pair child is running.
+    pairing: bool,
+    pairing_started_at: u64,
+    error: Option<String>,
 }
 
 pub struct Backend {
@@ -213,13 +261,13 @@ pub struct Backend {
     endo_avatar_dirty: AtomicBool,
     endo_transcript_dirty: AtomicBool,
     quitting: AtomicBool,
-    gadget_dir: PathBuf,
+    gadget: GadgetConfig,
     data_dir: PathBuf,
     http: reqwest::blocking::Client,
 }
 
 impl Backend {
-    pub fn new(gadget_dir: PathBuf, data_dir: PathBuf, dev_send: Option<String>) -> Arc<Self> {
+    pub fn new(gadget: GadgetConfig, data_dir: PathBuf, dev_send: Option<String>) -> Arc<Self> {
         let _ = fs::create_dir_all(&data_dir);
         let _ = fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o700));
         let mut history = fs::read(data_dir.join("history.json"))
@@ -231,6 +279,12 @@ impl Backend {
         let mut index = HashMap::new();
         rebuild_index(&history, &mut index);
         let image = fs::read(data_dir.join("avatar.png")).ok().map(|b| png_data_url(&b));
+        let settings = Settings::load(&data_dir);
+        let setup = Setup {
+            has_token: crate::keychain::get(&gadget.keychain_service).is_some(),
+            paired: gadget.state_dir.join("pairing.json").is_file(),
+            ..Setup::default()
+        };
         Arc::new(Self {
             inner: Mutex::new(Inner {
                 endo_avatar: None,
@@ -250,11 +304,13 @@ impl Backend {
                 image,
                 dev_send,
                 last_emitted: String::new(),
+                settings,
+                setup,
             }),
             quitting: AtomicBool::new(false),
             endo_avatar_dirty: AtomicBool::new(true),
             endo_transcript_dirty: AtomicBool::new(true),
-            gadget_dir,
+            gadget,
             data_dir,
             http: reqwest::blocking::Client::builder().timeout(Duration::from_secs(5)).build().expect("http client"),
         })
@@ -280,31 +336,93 @@ impl Backend {
         self.data_dir.join("gadget.pid")
     }
 
-    /// Keeps exactly one gadget process for this pairing alive.
+    fn exe(&self) -> PathBuf {
+        self.gadget.dir.join(".venv/bin/muse-mac")
+    }
+
+    fn pairing_exists(&self) -> bool {
+        self.gadget.state_dir.join("pairing.json").is_file()
+    }
+
+    /// The discovery name is public (it is advertised over BLE); reading it creates
+    /// the gadget identity in the state directory if there is none yet.
+    fn read_gadget_name(&self) -> Option<String> {
+        let out = Command::new(self.exe())
+            .arg("identity")
+            .arg("--state-dir")
+            .arg(&self.gadget.state_dir)
+            .current_dir(&self.gadget.dir)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        parse_identity(&String::from_utf8_lossy(&out.stdout))
+    }
+
+    /// Keeps exactly one gadget process for this pairing alive. Without a pairing,
+    /// waits for the UI to ask for one and then runs `pair`, which continues into
+    /// the live session in the same process when the phone confirms.
     fn supervise(self: Arc<Self>) {
         let mut failures: u32 = 0;
-        let exe = self.gadget_dir.join(".venv/bin/muse-mac");
         while !self.quitting.load(Ordering::SeqCst) {
             self.stop_orphan();
+            let exe = self.exe();
             if !exe.is_file() {
                 self.set_backend("gadget not installed");
-                thread::sleep(Duration::from_secs(10));
+                thread::sleep(Duration::from_secs(3));
                 continue;
             }
-            if foreign_gadget_running() {
+            let paired = self.pairing_exists();
+            let (advertisement, has_token) = {
+                let mut inner = self.inner.lock().unwrap();
+                inner.setup.paired = paired;
+                let advertisement = if paired {
+                    inner.setup.requested = None;
+                    None
+                } else {
+                    inner.setup.requested.clone()
+                };
+                (advertisement, inner.setup.has_token)
+            };
+            if !paired {
+                let need_name = self.inner.lock().unwrap().setup.gadget_name.is_none();
+                if need_name {
+                    let name = self.read_gadget_name();
+                    self.inner.lock().unwrap().setup.gadget_name = name;
+                }
+                if advertisement.is_none() || !has_token {
+                    self.set_backend("setup");
+                    thread::sleep(Duration::from_millis(400));
+                    continue;
+                }
+            } else if foreign_gadget_running(&self.gadget.state_dir) {
                 // Two processes on one pairing would fight over token rotation.
                 self.set_backend("another muse-mac is running");
                 thread::sleep(Duration::from_secs(10));
                 continue;
             }
+            // Read the Keychain only right before launching, not on every loop.
+            let token = crate::keychain::get(&self.gadget.keychain_service);
+            let pairing = advertisement.is_some();
+            if pairing && token.is_none() {
+                let mut inner = self.inner.lock().unwrap();
+                inner.setup.has_token = false;
+                inner.setup.requested = None;
+                inner.setup.error = Some("キーチェーンから SDK トークンを読めませんでした。入れ直してください。".into());
+                continue;
+            }
+            let mut command = Command::new(&exe);
+            command.arg(if pairing { "pair" } else { "run" });
+            command.args(["--no-browser", "--name", DISPLAY_NAME, "--token-stdin", "--state-dir"]);
+            command.arg(&self.gadget.state_dir);
+            command.arg("--native-app").arg(self.gadget.dir.join("Muse Mac Gadget.app"));
+            if let Some(mode) = &advertisement {
+                command.args(["--advertisement", mode, "--timeout", "600"]);
+            }
             let started = Instant::now();
-            let spawned = Command::new(&exe)
-                .args(["run", "--no-browser", "--name", DISPLAY_NAME, "--env-file"])
-                .arg(self.gadget_dir.join(".env"))
-                .arg("--native-app")
-                .arg(self.gadget_dir.join("build/Muse Mac Gadget.app"))
-                .current_dir(&self.gadget_dir)
-                .stdin(Stdio::null())
+            let spawned = command
+                .current_dir(&self.gadget.dir)
+                .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .spawn();
@@ -316,6 +434,11 @@ impl Backend {
                     continue;
                 }
             };
+            if let Some(mut stdin) = child.stdin.take() {
+                // One line, then EOF. An empty line runs an existing pairing without a token.
+                let _ = writeln!(stdin, "{}", token.as_deref().unwrap_or(""));
+            }
+            drop(token);
             let pid = child.id();
             let _ = fs::write(self.pidfile(), pid.to_string());
             {
@@ -323,7 +446,13 @@ impl Backend {
                 inner.child_pid = Some(pid);
                 inner.run_id = now_ms();
                 inner.backend = "launching".into();
+                if pairing {
+                    inner.setup.pairing = true;
+                    inner.setup.pairing_started_at = now_ms();
+                    inner.setup.error = None;
+                }
             }
+            let mut last_line = String::new();
             if let Some(stdout) = child.stdout.take() {
                 for line in BufReader::new(stdout).lines() {
                     let Ok(line) = line else { break };
@@ -332,26 +461,113 @@ impl Backend {
                         inner.port = Some(port);
                         inner.token = Some(token);
                         inner.backend = "running".into();
+                    } else if let Some(name) = line.strip_prefix(ADD_DEVICE_PREFIX) {
+                        self.inner.lock().unwrap().setup.gadget_name = Some(name.trim().to_string());
+                    } else {
+                        // The gadget prints only its own validation messages, never credentials.
+                        last_line = line.chars().take(200).collect();
                     }
-                    // Other lines are deliberate validation messages; not kept.
                 }
             }
             let _ = child.wait();
             let _ = fs::remove_file(self.pidfile());
+            let paired_now = self.pairing_exists();
             {
                 let mut inner = self.inner.lock().unwrap();
+                let window_closed = inner.state.get("bluetooth").and_then(Value::as_str) == Some("pairing window closed");
                 inner.port = None;
                 inner.token = None;
                 inner.child_pid = None;
                 inner.backend = "restarting".into();
+                inner.setup.paired = paired_now;
+                if pairing {
+                    inner.setup.pairing = false;
+                    inner.setup.requested = None;
+                    if !paired_now && !self.quitting.load(Ordering::SeqCst) {
+                        inner.setup.error = Some(pairing_error(window_closed, &last_line));
+                    }
+                    inner.state = json!({});
+                }
             }
             if self.quitting.load(Ordering::SeqCst) {
                 break;
+            }
+            if pairing {
+                failures = 0;
+                continue;
             }
             failures = if started.elapsed() > Duration::from_secs(60) { 0 } else { failures + 1 };
             thread::sleep(Duration::from_secs((2u64 << failures.min(5)).min(60)));
         }
         self.set_backend("stopped");
+    }
+
+    /// Saves the SDK token in the Keychain. Only the shape is checked here; Muse
+    /// checks the token itself when the phone confirms the pairing.
+    pub fn save_token(&self, token: &str) -> Result<(), String> {
+        let token = token.trim();
+        if !is_sdk_token(token) {
+            return Err("SDK トークンの形が違います。mgst_ で始まる48文字です".into());
+        }
+        crate::keychain::set(&self.gadget.keychain_service, token).map_err(|_| "キーチェーンに保存できませんでした".to_string())?;
+        let mut inner = self.inner.lock().unwrap();
+        inner.setup.has_token = true;
+        inner.setup.error = None;
+        Ok(())
+    }
+
+    /// Starts the pairing window. `advertisement` is name-only (iPhone) or
+    /// name-and-service (some Android phones need the service UUID).
+    pub fn start_pairing(&self, advertisement: &str) -> Result<(), String> {
+        if !matches!(advertisement, "name-only" | "name-and-service") {
+            return Err("unknown advertisement".into());
+        }
+        let mut inner = self.inner.lock().unwrap();
+        if inner.setup.paired {
+            return Err("already paired".into());
+        }
+        if !inner.setup.has_token {
+            return Err("SDK トークンがまだありません".into());
+        }
+        inner.setup.requested = Some(advertisement.to_string());
+        inner.setup.error = None;
+        Ok(())
+    }
+
+    /// Stops a running pairing window. Never touches an existing pairing.
+    pub fn cancel_pairing(&self) {
+        let pid = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.setup.requested = None;
+            if !inner.setup.pairing || inner.setup.paired {
+                return;
+            }
+            inner.child_pid
+        };
+        if let Some(pid) = pid {
+            terminate(pid as i32, Duration::from_secs(5));
+        }
+        self.inner.lock().unwrap().setup.error = None;
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.inner.lock().unwrap().settings.clone()
+    }
+
+    pub fn set_settings(&self, settings: Settings) {
+        {
+            let mut inner = self.inner.lock().unwrap();
+            if !settings.official_app_data {
+                inner.endo_avatar = None;
+                inner.endo_videos.clear();
+            }
+            inner.settings = settings.clone();
+        }
+        if let Ok(body) = serde_json::to_vec_pretty(&settings) {
+            let _ = write_private(&self.data_dir.join("settings.json"), &body);
+        }
+        self.endo_avatar_dirty.store(true, Ordering::SeqCst);
+        self.endo_transcript_dirty.store(true, Ordering::SeqCst);
     }
 
     /// A gadget left behind by a previous run of this app (crash, SIGKILL).
@@ -378,6 +594,9 @@ impl Backend {
     /// Reads what the official Muse app has cached, when it changed. Read-only;
     /// a missing or reshaped cache leaves the current values in place.
     fn refresh_endo(&self) {
+        if !self.inner.lock().unwrap().settings.official_app_data {
+            return;
+        }
         if self.endo_avatar_dirty.swap(false, Ordering::SeqCst) {
             let avatar = crate::endo::avatar().map(|(mime, bytes)| {
                 format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))
@@ -531,7 +750,26 @@ impl Backend {
         let messages = conversation(&inner.history, 300);
         let videos: serde_json::Map<String, Value> =
             inner.endo_videos.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
+        let setup = &inner.setup;
+        let phase = if setup.paired {
+            "none"
+        } else if setup.pairing || setup.requested.is_some() {
+            "pairing"
+        } else if !setup.has_token {
+            "token"
+        } else {
+            "disclose"
+        };
         json!({
+            "setup": {
+                "phase": phase,
+                "has_token": setup.has_token,
+                "gadget_name": setup.gadget_name,
+                "error": setup.error,
+                "advertisement": setup.requested,
+                "started_at": setup.pairing_started_at,
+            },
+            "settings": inner.settings,
             "backend": inner.backend,
             "state": inner.state,
             "activity": inner.activity,
@@ -571,28 +809,108 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     f.write_all(bytes)
 }
 
+/// `mgst_` + 42 URL-safe base64 characters + one final character with the low bits clear,
+/// the same shape the gadget checks.
+pub fn is_sdk_token(token: &str) -> bool {
+    let Some(rest) = token.strip_prefix("mgst_") else { return false };
+    let bytes = rest.as_bytes();
+    bytes.len() == 43
+        && bytes[..42].iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+        && b"AEIMQUYcgkosw048".contains(&bytes[42])
+}
+
+pub fn parse_identity(stdout: &str) -> Option<String> {
+    stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("Gadget: "))
+        .map(|n| n.trim().to_string())
+        .filter(|n| n.starts_with("MuseGadget") && n.len() <= 32 && n.chars().all(|c| c.is_ascii_alphanumeric()))
+}
+
+fn pairing_error(window_closed: bool, last_line: &str) -> String {
+    if window_closed {
+        return "10分のあいだにペアリングが終わらなかったので止めました。もう一度始められます。".into();
+    }
+    if last_line.contains("Build the native adapter") {
+        return "Bluetooth の部品が入っていません。scripts/install.sh をもう一度実行してください。".into();
+    }
+    if last_line.is_empty() {
+        return "ペアリングが途中で止まりました。もう一度始められます。".into();
+    }
+    format!("ペアリングが止まりました: {last_line}")
+}
+
 fn process_command(pid: i32) -> Option<String> {
     let out = Command::new("/bin/ps").args(["-o", "command=", "-p", &pid.to_string()]).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (!text.is_empty()).then_some(text)
 }
 
-/// True for `<python> <...>/muse-mac run ...`, judged by argv position so that
-/// other processes merely mentioning the command (shells, editors) do not count.
+/// True for `<python> <...>/muse-mac run|pair ...` as `ps` prints it: an absolute
+/// interpreter path (spaces allowed, as in "Application Support") running the
+/// `muse-mac` script. Processes merely mentioning the command (shells, editors,
+/// prompts) start with another program and do not count.
 pub fn is_gadget_command(args: &str) -> bool {
-    let mut tokens = args.split_whitespace();
-    let (Some(interpreter), Some(script), Some(mode)) = (tokens.next(), tokens.next(), tokens.next()) else {
-        return false;
-    };
-    let interpreter = interpreter.rsplit('/').next().unwrap_or("");
-    let script_ok = script == "muse-mac" || script.ends_with("/muse-mac");
-    let direct = interpreter == "muse-mac" && script == "run";
-    direct || (interpreter.starts_with("python") && script_ok && mode == "run")
+    gadget_args(args).is_some()
 }
 
-fn foreign_gadget_running() -> bool {
+/// The arguments after `muse-mac <mode>` of a gadget command line.
+fn gadget_args(args: &str) -> Option<&str> {
+    let args = args.trim();
+    if !args.starts_with('/') {
+        return gadget_args_direct(args);
+    }
+    let marker = args.find("/python")?;
+    let after = &args[marker + "/python".len()..];
+    let space = after.find(' ')?;
+    if !after[..space].chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return None;
+    }
+    let rest = after[space..].trim_start();
+    for mode in [" run", " pair"] {
+        let needle = format!("/muse-mac{mode}");
+        if let Some(at) = rest.find(&needle) {
+            let tail = &rest[at + needle.len()..];
+            if tail.is_empty() || tail.starts_with(' ') {
+                return Some(tail);
+            }
+        }
+    }
+    None
+}
+
+fn gadget_args_direct(args: &str) -> Option<&str> {
+    for mode in ["muse-mac run", "muse-mac pair"] {
+        if let Some(tail) = args.strip_prefix(mode) {
+            if tail.is_empty() || tail.starts_with(' ') {
+                return Some(tail);
+            }
+        }
+    }
+    None
+}
+
+/// The `--state-dir` of a gadget command line, or the gadget's default.
+pub fn gadget_state_dir(args: &str) -> Option<PathBuf> {
+    let tail = gadget_args(args)?;
+    let default = || dirs_home().join("Library/Application Support/MuseMacGadget");
+    let Some(at) = tail.find(" --state-dir ") else { return Some(default()) };
+    let value = &tail[at + " --state-dir ".len()..];
+    let end = value.find(" --").unwrap_or(value.len());
+    Some(PathBuf::from(value[..end].trim()))
+}
+
+fn dirs_home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// Another gadget (not ours) running on the same pairing state.
+fn foreign_gadget_running(state_dir: &Path) -> bool {
     let Ok(out) = Command::new("/bin/ps").args(["-axo", "args="]).output() else { return false };
-    String::from_utf8_lossy(&out.stdout).lines().any(|line| is_gadget_command(line.trim()))
+    let ours = fs::canonicalize(state_dir).unwrap_or_else(|_| state_dir.to_path_buf());
+    String::from_utf8_lossy(&out.stdout).lines().any(|line| {
+        gadget_state_dir(line).map(|dir| fs::canonicalize(&dir).unwrap_or(dir) == ours).unwrap_or(false)
+    })
 }
 
 fn terminate(pid: i32, grace: Duration) {
@@ -630,6 +948,36 @@ mod tests {
         assert!(!is_gadget_command("claude --append-system-prompt pid 43616 で `.venv/bin/muse-mac run --no-browser`"));
         assert!(!is_gadget_command("/bin/zsh -c pgrep -f muse-mac run"));
         assert!(!is_gadget_command("/x/.venv/bin/python3 .venv/bin/muse-mac preview"));
+        let spaced = "/Users/x/Library/Application Support/NotchMuse/gadget/.venv/bin/python3 /Users/x/Library/Application Support/NotchMuse/gadget/.venv/bin/muse-mac pair --no-browser --name NotchMuse --token-stdin --state-dir /Users/x/Library/Application Support/MuseMacGadget --native-app /Users/x/Library/Application Support/NotchMuse/gadget/Muse Mac Gadget.app";
+        assert!(is_gadget_command(spaced));
+        assert_eq!(gadget_state_dir(spaced), Some(PathBuf::from("/Users/x/Library/Application Support/MuseMacGadget")));
+        let old = "/Users/x/Documents/muse-gadget-macos/.venv/bin/python3 /Users/x/Documents/muse-gadget-macos/.venv/bin/muse-mac run --no-browser --name NotchMuse --env-file /Users/x/Documents/muse-gadget-macos/.env";
+        assert_eq!(gadget_state_dir(old), Some(dirs_home().join("Library/Application Support/MuseMacGadget")));
+        assert!(!is_gadget_command("/x/.venv/bin/python3 /x/.venv/bin/muse-mac identity --state-dir /tmp/s"));
+        assert!(!is_gadget_command("/x/bin/pythonista /x/.venv/bin/muse-mac run"));
+    }
+
+    #[test]
+    fn sdk_token_shape_and_identity_line() {
+        assert!(is_sdk_token(&format!("mgst_{}A", "a".repeat(42))));
+        assert!(!is_sdk_token(&format!("mgst_{}B", "a".repeat(42))));
+        assert!(!is_sdk_token(&format!("mgst_{}A", "a".repeat(41))));
+        assert!(!is_sdk_token(&format!("mgst_{}+A", "a".repeat(41))));
+        assert_eq!(parse_identity("Gadget: MuseGadgetA1B2C3\nPaired: no\n"), Some("MuseGadgetA1B2C3".into()));
+        assert_eq!(parse_identity("Gadget: rm -rf\n"), None);
+    }
+
+    #[test]
+    fn fresh_install_starts_with_official_app_data_off() {
+        let dir = std::env::temp_dir().join(format!("notchmuse-settings-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(!Settings::load(&dir).official_app_data);
+        fs::write(dir.join("history.json"), "{}").unwrap();
+        assert!(!Settings::load(&dir).official_app_data);
+        fs::write(dir.join("settings.json"), r#"{"official_app_data":true}"#).unwrap();
+        assert!(Settings::load(&dir).official_app_data);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

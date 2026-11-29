@@ -1,110 +1,180 @@
 # NotchMuse
 
-Muse がこの Mac のノッチに住む Tauri v2 アプリです。ノッチの左右に Muse と状態を出し、カーソルを合わせるかホットキーを押すと、ノッチから下に広がってチャットになります。裏側では [muse-gadget-macos](https://github.com/rjohnt/muse-gadget-macos) のガジェット「NotchMuse」をアプリが起動し、落ちたら起動し直します。
+[English](README.en.md)
 
-アプリ名は NotchMuse、bundle id は `jp.konaito.macmuse` です。Meta 公式の Muse アプリ（`/Applications/Muse.app`、`com.meta.endo`）と見分けられるよう、名前を分けています。bundle id は前の名前のときのまま残しています。変えると、macOS の書類フォルダの許可をもう一度求められるためです。
+NotchMuse は、Muse を Mac のノッチに住まわせる Tauri v2 のアプリです。ノッチの左右に Muse と状態を出し、カーソルを合わせるかホットキーを押すと、ノッチから下に広がってチャットになります。
 
-## 動き
+**NotchMuse は Meta とは無関係の非公式アプリです。** Meta が作ったものでも、認めたものでもありません。Muse は Meta の製品の名前です。
 
-| 状態 | 見た目 | 出るとき |
-| --- | --- | --- |
-| たたんだ状態 | ノッチと同じ高さの黒い帯。左に Muse、右に状態の印 | ふだん |
-| のぞき | ノッチの下に1〜2行だけ広がる | 返事や caption が届いたとき（6.5秒で戻る） |
-| 広げた状態 | 幅520pt、高さ500ptの黒いパネル。会話、表示カード、入力欄 | ホバー、クリック、ホットキー |
+配るのはソースだけです。ビルド済みのアプリ（.app、DMG、Homebrew など）は配りません。使う人がそれぞれ自分の Mac でビルドし、自分の Muse アカウントで作った SDK トークンでつなぎます。
 
-- 状態の印は、緑の点が待機中、縦の3本線が考え中、白い点が新着、灰色の点滅が接続中です。
-- ホットキーは `⌃⌥M` です。押すと広がって入力欄に文字が入ります。もう一度押すか `Esc` でたたみます。
-- ホバーで広げたときは入力欄にフォーカスを移しません。クリックかホットキーのときだけ、パネルをキーウィンドウにします。アプリ自体は前面に出ません（nonactivating panel）。
-- カーソルが離れると 0.1 秒でたたみます。入力中（キーウィンドウのあいだ）はたたみません。
-- 開き直すと、いつも会話の一番下から始まります。上にスクロールして読んでいるあいだに返事が届いても引き戻さず、「新しいメッセージ」の印を出します。印を押すと一番下へ移ります。
-- Muse の返事は Markdown で出します。見出し、リスト、強調、コード、表、リンクに対応しています。リンクは既定のブラウザで開きます。
-- 公式アプリの会話の記録と、この Mac でのやりとりを、時刻順に1本の会話として並べます。どの端末での会話かは画面に出しません。
-- Muse が `display.set_caption` と `display.draw_png` / `display.draw_url` で送った caption と画像は、会話の最後の白い表示カードに出ます。
+## できること
 
-## 滑らかさのための作り
+- ノッチの左に Muse のアバター、右に状態を出します。アバターを押すと Muse を開きます。公式の Muse デスクトップアプリが入っていればそれを前面に出し、無ければ Web 版（https://muse.ai/）をブラウザで開きます。
+- ノッチにカーソルを合わせるか `⌃⌥M` を押すと、幅520pt、高さ500ptのパネルに広がり、Muse と話せます。返事は Markdown で出します。
+- 返事や Muse の表示が届くと、ノッチの下に1〜2行だけ出して、6.5秒で戻ります。
+- Muse が `display.set_caption`、`display.draw_png`、`display.draw_url` で送った文と画像を、会話の最後の表示カードに出します。
+- 初めて使うときは、パネルのチャットの場所に登録のフォームが出ます。SDK トークンの入力、データの扱いの説明、Bluetooth でのペアリング、つながったことの確認までを、画面の案内だけで進められます。
 
-- 開閉の形は、WKWebView にかけた CAShapeLayer のマスクを CASpringAnimation で動かして作ります（`src-tauri/src/island.rs`）。ページ自体は、いつも広げた大きさで描いておきます。WebKit は、低電力モードでは描画を 30fps に落とし、しばらく変化のない窓では 1fps に落とします。開閉を CSS で動かしていたときは、動き出しが最大 1.2 秒遅れていました。
-- バネの値は Boring Notch の `ContentView.swift` と同じです。開くときは `spring(response: 0.42, dampingFraction: 0.8)`、閉じるときは `spring(response: 0.45, dampingFraction: 1.0)` です。
-- 窓の大きさは変えません。カーソルの位置を 60Hz で見て（離れているときは 10Hz）、ホバーを判定します。見えている形の外では窓がマウスを無視するので、クリックは下のアプリに届きます。
-- ページの中で動かすのは transform と opacity だけです。
-- 返事の Markdown は、確定したブロックを使い回し、伸びている最後のブロックだけを描き直します。
-- 待機中にたたんでいるときは、動画もアニメも止めます。「考え中」は、直近30秒の活動か、返事待ち2分以内の送信があるときだけにしています。
+## 必要なもの
 
-## 参考にした製品と写したもの
+- ノッチのある Mac と macOS 14 以降。ノッチの無い Mac でも画面の上端に出ますが、確かめたのはノッチのある MacBook だけです。
+- Muse のアカウントと、Muse アプリを入れたスマートフォン（iPhone か Android）。
+- 自分の SDK トークン。https://gadgets.muse.ai/settings/sdk-tokens で、自分の Muse アカウントで作ります。
+- ビルドの道具。Xcode Command Line Tools、Rust、bun、uv です。
 
-- [VoiceOS](https://www.voiceos.com/)。Siri の代わりとして自社を1位に置いて比べている、ノッチに住む Mac の AI アシスタントです。依頼にあった「打倒 Siri を掲げるプロダクト」はこの言葉そのままでは検索で特定できず、VoiceOS を仮に当てています。写したのは、ノッチから下へ伸びる黒いパネル、質問を濃い灰色の角丸の面で出し返事を大きな白い文字で出す並び、白い角丸カードで結果を見せる形、下端の入力欄とキーの表示です。
-- [Boring Notch](https://github.com/TheBoredTeam/boring.notch)。ホバーで広がる動きとバネの値、離れたら 0.1 秒でたたむこと、ノッチの左右に絵と状態を出すたたんだ状態、上の角が外へ反る形を写しました。GPL-3.0 のため、コードは持ち込んでいません。値をソースで確かめ、Rust と CSS で書き直しています。
-- NotchNook、Alcove、DynamicNotch などのノッチ系アプリと iPhone の Dynamic Island からは、返事が届いたときだけ少し広がる「のぞき」の考え方を写しました。
-- 他社のロゴ、アイコン、画像は、このリポジトリに入れていません。
-
-## 公式 Muse アプリのキャッシュから読むもの
-
-公式アプリが入っている Mac では、`~/Library/Caches/com.meta.endo/HatchEmbedDurableCache` にある次のファイルを読むだけで使います（`src-tauri/src/endo.rs`）。書き換え、移動、ロックはせず、キャッシュにある URL にも通信しません。中身はログに出しません。形式は非公開なので、ファイルが無い、形が違うときは使わずに今の表示を続けます。2秒ごとに更新時刻と大きさを見て追従します。
-
-| ファイル | 使い方 |
-| --- | --- |
-| `avatar-image.json` | Muse のアバター画像（WebP、480×480）。左の絵にします |
-| `chat-main-transcript.json` | 公式アプリのメインの会話の直近の記録。履歴に重ねて保存します。同じ返事は messageId で、この Mac から送った文は本文と時刻（10分以内）で重複を除きます |
-| `avatar-manifest.json` | 状態ごとの動画の名前。本人の Muse の動画そのものは、この Mac には残っていませんでした |
-
-状態ごとの動画には、公式アプリに同梱の `Hatch*.mp4`（`/Applications/Muse.app/Contents/Resources`）を使います。考え中は HatchWorking、新着は HatchWave、広げた状態は HatchIdle です。asset プロトコルで開けるのは、このファイル名の型に合うものだけです。
-
-公式アプリが入っていない Mac では、Muse が `display.draw_png` で送った画像を絵に使います。
-
-## 使っている部品
-
-| 部品 | ライセンス | 用途 |
-| --- | --- | --- |
-| [tauri-nspanel](https://github.com/ahkohd/tauri-nspanel) 2.1 | MIT OR Apache-2.0（Cargo.toml の license） | 窓を NSPanel にし、メニューバーより上（level 27）に出す |
-| tauri-plugin-global-shortcut 2 | MIT OR Apache-2.0 | ホットキー |
-| tauri-plugin-autostart 2 | MIT OR Apache-2.0 | ログイン時の起動（LaunchAgent） |
-| tauri-plugin-single-instance 2 | MIT OR Apache-2.0 | 二重起動の防止 |
-| tauri-plugin-opener 2 | MIT OR Apache-2.0 | リンクを既定のブラウザで開く |
-| [marked](https://github.com/markedjs/marked) 18 | MIT | Markdown の字句解析と HTML 化 |
-| [DOMPurify](https://github.com/cure53/DOMPurify) 3 | MPL-2.0 OR Apache-2.0 | Markdown から作った HTML のサニタイズ |
-
-窓の部品は、tauri-nspanel のほかに DynamicNotchKit（MIT、SwiftUI 用）と Boring Notch（GPL-3.0、アプリ本体）を比べました。Tauri の窓をそのまま NSPanel にできるのは tauri-nspanel だけでした。Markdown は marked、markdown-it、micromark（いずれも MIT）を比べました。marked を選んだのは、ブロックごとの字句解析の結果に元の文字列が付き、確定したブロックを使い回しやすいためです。
-
-## 裏側との関係
-
-- アプリは `~/Documents/muse-gadget-macos/.venv/bin/muse-mac run --no-browser --name NotchMuse` を絶対パスで起動します。場所は環境変数 `MUSE_GADGET_DIR` で変えられます。`--name` は Muse のデバイス一覧に出る名前で、ペアリングに使う発見用の名前は変わりません。
-- ガジェットの標準出力の `Preview:` 行から、ポートと起動ごとのトークンを読みます。トークンはアプリのメモリの中だけに置き、ログ、ファイル、画面には出しません。
-- 同じペアリングでガジェットを2つ動かすと、トークンの更新がぶつかります。そのため、ほかに `muse-mac run` が動いているあいだは起動せず、10秒ごとに確かめます。アプリが前回落ちて残したガジェットは、pid ファイルを見て止めます。アプリを終了すると（SIGTERM でも）ガジェットも止めます。
-- 会話の履歴は `~/Library/Application Support/jp.konaito.macmuse/history.json`（権限 0600）に保存します。最大2000件です。
+```sh
+xcode-select --install
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+curl -fsSL https://bun.sh/install | bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
 
 ## ビルドと導入
 
 ```sh
-bun install
-APPLE_SIGNING_IDENTITY="Apple Development" bun run tauri build
-cp -R src-tauri/target/release/bundle/macos/NotchMuse.app ~/Applications/
-open -g ~/Applications/NotchMuse.app
+git clone https://github.com/konaito/notch-muse.git
+cd notch-muse
+scripts/install.sh
 ```
 
-署名は手元の Apple Development 証明書で行います。ad-hoc 署名だとビルドのたびに署名が変わり、書類フォルダへのアクセスの許可がやり直しになります。許可されるまで、裏側のガジェットは `~/Documents` の中で止まったままになります。
+`scripts/install.sh` は次のことを順に行います。
 
-`~/Applications` などに置いた .app を起動すると、ログイン時の起動が `~/Library/LaunchAgents/NotchMuse.plist` に登録されます。`target/` の中から起動したときは登録しません。
+1. 必要な道具がそろっているかを確かめます。足りないときは、入れ方を出して止まります。
+2. 裏で動くガジェット（`gadget/`）の Python 環境と Bluetooth の部品を、`~/Library/Application Support/NotchMuse/gadget` に作ります。Muse Gadget SDK は `gadget/uv.lock` で決めたコミットのものを入れます。
+3. NotchMuse をビルドして署名します。
+4. `~/Applications/NotchMuse.app` に置いて起動します。前の版があれば `NotchMuse.app.previous` に残します。
+
+ビルドだけして入れないときは `scripts/install.sh --build-only` を使います。できたアプリは `src-tauri/target/release/bundle/macos/NotchMuse.app` にあります。
+
+### 署名と macOS の許可
+
+キーチェーンに「Apple Development」の証明書があれば、それで署名します。Xcode の Settings → Accounts で Apple ID を足すと、無料で作れます。証明書が無ければ ad-hoc で署名します。使う証明書は `APPLE_SIGNING_IDENTITY` で指定できます。
+
+ad-hoc で署名すると、ビルドし直すたびに署名が変わります。そのため macOS は、Bluetooth の許可をもう一度求めます。キーチェーンも、NotchMuse が SDK トークンを読む前に、もう一度確認を出します。どちらも許可すれば使い続けられます。何度もビルドする人は、Apple Development の証明書を使うと手間が減ります。
+
+ログインのときに起動するよう、`~/Library/LaunchAgents/NotchMuse.plist` を登録します。`~/Applications` などに置いた .app を起動したときだけ登録し、`target/` の中から起動したときは登録しません。
+
+## 初めてつなぐ
+
+起動したら、ノッチにカーソルを合わせてパネルを広げます。ペアリングの情報が無いあいだは、チャットの場所に登録のフォームが出ます。
+
+1. **トークン**: SDK トークンを貼って保存します。トークンは macOS のキーチェーン（項目名「NotchMuse SDK token」）にだけ保存します。右上の「?」ボタンで、トークンを作るページを開けます。
+2. **データの扱い**: NotchMuse がこの Mac で何をするかを読み、確認の欄に印を付けます。スマートフォンが iPhone か Android かを選びます。
+3. **ペアリング**: 「ペアリングを始める」を押すと、Mac が Bluetooth でガジェットとして名乗ります。スマートフォンの Muse アプリで、設定 → デバイス → デバイスを追加 を開き、フォームに出た `MuseGadgetXXXXXX` の名前を選びます。コミュニティのデバイスについての確認が出たら受け入れ、ネットワークは「今の接続を使う」を選びます。待つのは10分までです。
+4. **確認**: Muse が確かめると、フォームが消えてチャットになります。右の状態が「待機中」になれば、つながっています。
+
+Android で名前が出ないときは、ペアリングを止めて、Android を選んでやり直してください。iPhone では名前だけを知らせ、Android では名前とサービスを一緒に知らせます。iPhone で名前とサービスを一緒に知らせると、名前が途中で切れて見つからなかったためです。
+
+ペアリングした後につながりが切れたときは、フォームには戻らず、右の状態に「再接続中」と出します。フォームが出るのは、ペアリングの情報が無いときだけです。
+
+右上の歯車で設定を開けます。公式アプリのデータを読むかどうかの切り替えと、SDK トークンの入れ直しができます。
+
+## SDK の規約の要点
+
+Muse Gadget SDK のトークンには、[Gadget SDK Terms](https://gadgets.muse.ai/sdk-terms) がかかります。使う前に原文を読んでください。ここには、このアプリに関わる文を原文のまま抜き出します。
+
+- トークンは自分のアカウント専用で、個人的で非営利の用途に限られます。「personal, non-commercial use with your own Muse account」「it is personal to you. Other than by embedding it as described below, do not share or publish it.」
+- 売るものや、広く公開して配るものに、トークンを入れてはいけません。「You may not embed it in any device that you sell」「that you advertise, offer, or list publicly or through any marketplace or application store」「Any other distribution requires Meta's prior written permission.」
+- ほかの人がペアリングするときは、その前に、デバイスがその人の情報で何をするかを知らせる義務があります。「you must inform them, before they pair it using their Muse credentials, what the device does with their information.」
+- Meta が作った、または認めたように見せてはいけません。「You may not represent in any way that the device is made by or endorsed by Meta.」
+- 利用の制限を外したり、Meta が無効にした機能を有効にしたりしてはいけません。「You may not circumvent or remove any usage restriction or safety measure, or enable functionality that Meta has disabled.」
+- SDK は製品としての保証がありません。「They are not a supported product and not a developer platform.」
+
+規約には、ソースコードを公開することを直接定めた文はありません。SDK のコードは Apache License 2.0 で、規約は「The source code license does not grant any right to Gadget SDK Tokens.」と書いています。このリポジトリが配るのはソースだけで、トークンは入っていません。トークンは使う人がそれぞれ自分で作り、自分の Mac のキーチェーンに入れます。ビルドしたアプリを人に配ったり、トークンを入れたまま渡したりしないでください。
+
+## データの扱い
+
+- Muse との会話は、Muse Gadget SDK の暗号化されたセッションで、Muse のサーバーとこの Mac のあいだを行き来します。NotchMuse が会話をほかの場所へ送ることはありません。
+- 会話の記録は `~/Library/Application Support/jp.konaito.macmuse/history.json` に保存します。権限は 0600 で、最大2000件です。
+- SDK トークンはキーチェーンに保存します。ペアリングのとき、ガジェットの標準入力に1行で渡し、ガジェットが暗号化されたペアリングの手順でスマートフォンの Muse アプリへ渡します。コマンドの引数、環境変数、ファイル、ログには出しません。
+- ペアリングの情報（デバイスのアクセストークンなど）は、ガジェットが `~/Library/Application Support/MuseMacGadget` に保存します。フォルダは 0700、ファイルは 0600 です。人に渡さないでください。
+- ガジェットは、`127.0.0.1` の空いたポートで画面用の API を開きます。チャットの読み書きには、起動ごとに作るトークンが要ります。NotchMuse はこのトークンをメモリの中だけに置きます。
+- `~/Library/Application Support/jp.konaito.macmuse/ui-events.log` には、ホバー、キー、開閉の時刻だけを残します。会話の中身は残しません。
+
+## リスク
+
+- **非公開の受信ストリーム**: Muse の返事は、SDK に API の無い `POST /chat/subscribe` のストリームで受け取ります（`gadget/src/muse_mac/link.py`）。SDK の内部の `LinkSession` に頼っているので、Muse 側か SDK の変更で、返事が届かなくなることがあります。規約の「Meta が無効にした機能を有効にしない」にあたるかどうかは、確かめられていません。気になる人は使わないでください。
+- **公式アプリのキャッシュ**: 設定で「公式アプリのデータ」をオンにすると、公式の Muse デスクトップアプリが `~/Library/Caches/com.meta.endo/HatchEmbedDurableCache` に置いたファイル（アバター、直近の会話）を読み、`/Applications/Muse.app` に同梱の状態の動画（`Hatch*.mp4`）をノッチに出します。読むだけで、書き換え、移動、送信はしません。形式は公開されていないので、公式アプリの更新で読めなくなることがあります。既定ではオフです。
+- **保証が無いこと**: Muse Gadget SDK は「not a supported product」です。予告なく動かなくなることがあります。Meta はトークンのアクセスをいつでも止められます。
+- **コミュニティのデバイス**: 公式のガジェットと違い、メーカーの証明はありません。自分の Mac を自分のアカウントでペアリングするためのものです。
+
+## 公式 Muse アプリのデータ（オプトイン）
+
+設定でオンにしたときだけ、次のファイルを読みます（`src-tauri/src/endo.rs`）。読むだけで、書き換え、移動、ロックはせず、キャッシュにある URL にも通信しません。中身はログに出しません。ファイルが無いときや形が違うときは使わずに、今の表示を続けます。
+
+| ファイル | 使い方 |
+| --- | --- |
+| `avatar-image.json` | Muse のアバター画像。ノッチの左の絵にします |
+| `chat-main-transcript.json` | 公式アプリのメインの会話の直近の記録。この Mac の会話と時刻順に並べ、同じ返事は messageId で重ねます |
+| `avatar-manifest.json` | 状態ごとの動画の名前 |
+
+状態の動画には `/Applications/Muse.app/Contents/Resources` の `Hatch*.mp4` を使います。オフのあいだは、アプリの画面からこの動画を開けないようにしています。
+
+オフのときは、Muse が `display.draw_png` で送った画像をアバターに使います。
+
+## 裏で動くガジェット
+
+`gadget/` は [rjohnt/muse-gadget-macos](https://github.com/rjohnt/muse-gadget-macos)（Apache-2.0）の写しに、チャットの受信、キーチェーンからのトークンの受け取り、ガジェット名の読み出しを足したものです。上流からの変更は [gadget/README.md](gadget/README.md) にあります。
+
+submodule や fork ではなく、写しをこのリポジトリに入れています。上流に無い変更を置くための公開リポジトリをもう1つ作らずに済み、`git clone` 1回でビルドできるためです。Muse Gadget SDK 本体は写さず、`gadget/uv.lock` でコミットを決めた依存のまま入れます。
+
+- NotchMuse は、ガジェットを `muse-mac run`（ペアリングのときは `muse-mac pair`）で起動し、落ちたら起動し直します。
+- ガジェットの標準出力の `Preview:` 行から、ポートと起動ごとのトークンを読みます。
+- 同じペアリングでガジェットを2つ動かすと、トークンの更新がぶつかります。そのため、同じ状態フォルダで別の `muse-mac` が動いているあいだは起動しません。
+- アプリを終了すると（SIGTERM でも）ガジェットも止めます。
+
+## 設定と環境変数
+
+| 環境変数 | 働き |
+| --- | --- |
+| `MUSE_GADGET_DIR=<パス>` | ガジェットの環境の場所。既定は `~/Library/Application Support/NotchMuse/gadget` |
+| `NOTCHMUSE_STATE_DIR=<パス>` | ペアリングの状態フォルダ。既定は `~/Library/Application Support/MuseMacGadget` |
+| `NOTCHMUSE_KEYCHAIN_SERVICE=<名前>` | トークンを入れるキーチェーンの項目名。既定は `NotchMuse SDK token` |
+| `NOTCHMUSE_IMPORT_ENV_FILE=<パス>` | muse-gadget-macos の `.env`（権限 0600）からトークンを1回だけキーチェーンへ移します。キーチェーンに入っていればなにもしません |
+| `MUSE_NOTCH_FORCE=expanded` / `peek` | 広げた状態かのぞきの状態に固定します。見た目を撮るためのものです |
+| `MUSE_NOTCH_DEV_SEND=<文>` | つながったら、この文を1回だけ送ります |
+| `MUSE_NOTCH_BENCH=<名前>` | 計測を流して結果を書き、終了します |
+
+`scripts/dev-firstrun.sh` は、bundle id を `jp.konaito.macmuse.dev` に変えた「NotchMuse Dev」をビルドし、新しい状態フォルダと別のキーチェーンの項目で起動します。ペアリング済みの Mac でも、本物のペアリングとトークンに触らずに、登録のフォームを確かめられます。
 
 ## テストと確認
 
 | コマンド | 確かめること |
 | --- | --- |
-| `cd src-tauri && cargo test` | プレビュー行の読み取り、履歴の重ね合わせと重複の除き方、公式キャッシュの読み取り、バネの値、窓の大きさ |
-| `scripts/ui-test.sh` | 画面をブラウザで Tauri の代役につなぎ、開き直したら一番下、読んでいる途中は引き戻さない、Markdown とサニタイズ、時刻順、端末で区別しないことを確かめる |
-| `scripts/bench.sh <.app> <名前>` | 開閉、ホバー、ホットキー、送信、返事の流れのあいだの rAF の間隔と、動き出しまでの時間を測る。結果は `bench/<名前>-*.json` |
-| `scripts/bench-compare.py <dir> before after` | 測った結果を並べる |
-| `scripts/idle-cpu.sh <WebKit の pid...>` | 待機中の CPU を、アプリ、ガジェット、WebKit のプロセスごとに測る |
-| `scripts/gadget-state.sh` | 動いているガジェットの GET /state を出す |
-| `swift scripts/notch-window.swift` | ノッチの位置と、窓の layer と位置を並べて出す（画面収録の権限は要りません） |
+| `cd src-tauri && cargo test` | プレビュー行とガジェット名の読み取り、ガジェットのプロセスの見分け方、SDK トークンの形、設定の既定値、履歴の重ね合わせ、公式キャッシュの読み取り、バネの値、窓の大きさ |
+| `cd gadget && .venv/bin/python -m pytest` | ガジェットのコマンド、チャットの受信、標準入力からのトークン、ガジェット名の読み出し |
+| `scripts/ui-test.sh` | 画面をブラウザで Tauri の代役につなぎ、会話の表示、登録のフォームの流れ、アバターのクリック、設定を確かめます |
+| `scripts/bench.sh <.app> <名前>` | 開閉、ホバー、送信のあいだの描画の間隔と、動き出しまでの時間を測ります |
+| `scripts/gadget-state.sh` | 動いているガジェットの GET /state を出します |
 
-`~/Library/Application Support/jp.konaito.macmuse/ui-events.log` には、ホバー、キーウィンドウ、形と状態の切り替えの時刻だけが残ります。中身は残しません。
+## 動き
 
-## 開発用のフラグ
+| 状態 | 見た目 | 出るとき |
+| --- | --- | --- |
+| たたんだ状態 | ノッチと同じ高さの黒い帯。左に Muse、右に状態 | ふだん |
+| のぞき | ノッチの下に1〜2行だけ広がる | 返事や caption が届いたとき（6.5秒で戻る） |
+| 広げた状態 | 幅520pt、高さ500ptの黒いパネル。会話、表示カード、入力欄 | ホバー、クリック、ホットキー |
 
-| 環境変数 | 働き |
-| --- | --- |
-| `MUSE_NOTCH_FORCE=expanded` | 広げた状態に固定します。マウスを動かさずに見た目を撮るためのものです |
-| `MUSE_NOTCH_FORCE=peek` | のぞきの状態に固定します |
-| `MUSE_NOTCH_DEV_SEND=<文>` | Muse につながったら、この文を1回だけ送ります |
-| `MUSE_NOTCH_BENCH=<名前>` | 計測を流して結果を書き、終了します。パネルをキーウィンドウにはしません |
-| `MUSE_GADGET_DIR=<パス>` | muse-gadget-macos の場所 |
+- ホバーで広げたときは入力欄にフォーカスを移しません。クリックかホットキーのときだけ、パネルをキーウィンドウにします。アプリ自体は前面に出ません。
+- カーソルが離れると 0.1 秒でたたみます。入力中はたたみません。
+- 開き直すと、いつも会話の一番下から始まります。上にスクロールして読んでいるあいだに返事が届いても引き戻さず、「新しいメッセージ」の印を出します。
+- アバターを押したときは、パネルの開閉はせず、Muse を開くだけです。パネルのほかの場所を押すと、これまでどおり広げます。
+
+開閉は、WKWebView にかけた CAShapeLayer のマスクを CASpringAnimation で動かして作ります（`src-tauri/src/island.rs`）。バネの値は [Boring Notch](https://github.com/TheBoredTeam/boring.notch) と同じです。Boring Notch は GPL-3.0 なので、コードは持ち込まず、値をソースで確かめて書き直しています。見た目は [VoiceOS](https://www.voiceos.com/) などのノッチのアプリを参考にしました。他社のロゴ、アイコン、画像は、このリポジトリに入れていません。
+
+## 使っている部品
+
+| 部品 | ライセンス | 用途 |
+| --- | --- | --- |
+| [Tauri](https://tauri.app/) 2 と公式プラグイン（global-shortcut、autostart、single-instance、opener） | MIT OR Apache-2.0 | アプリの土台、ホットキー、ログイン時の起動、二重起動の防止、リンク |
+| [tauri-nspanel](https://github.com/ahkohd/tauri-nspanel) 2.1 | MIT OR Apache-2.0 | 窓を NSPanel にし、メニューバーより上に出す |
+| [security-framework](https://github.com/kornelski/rust-security-framework) 3 | MIT OR Apache-2.0 | キーチェーンの読み書き |
+| [marked](https://github.com/markedjs/marked) 18 | MIT | Markdown |
+| [DOMPurify](https://github.com/cure53/DOMPurify) 3 | MPL-2.0 OR Apache-2.0 | Markdown から作った HTML のサニタイズ |
+| [muse-gadget-macos](https://github.com/rjohnt/muse-gadget-macos)（`gadget/` に写したもの） | Apache-2.0 | Bluetooth のペアリングと Muse のセッション |
+| [Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk)（依存として入れる） | Apache-2.0 | ペアリングと暗号化されたセッション |
+
+## ライセンス
+
+Apache License 2.0 です。[LICENSE](LICENSE) と [NOTICE](NOTICE) を見てください。`gadget/` の元のライセンスと NOTICE は `gadget/LICENSE` と `gadget/NOTICE` にあります。SDK トークンの扱いには、このライセンスとは別に Gadget SDK Terms がかかります。

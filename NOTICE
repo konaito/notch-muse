@@ -1,0 +1,28 @@
+NotchMuse
+Copyright 2026 NotchMuse contributors
+
+NotchMuse is an unofficial, community-made app. It is not made, endorsed or
+supported by Meta Platforms, Inc. "Muse" identifies Meta's product and is not
+covered by this project's license.
+
+This product includes Muse Gadget for macOS (gadget/), Apache License 2.0,
+Copyright 2026 Muse Gadget for macOS contributors, with modifications listed
+in gadget/README.md. Its NOTICE is in gadget/NOTICE.
+
+It uses, as a pinned dependency that is not included in this repository, the
+Muse Gadget SDK by Meta Platforms, Inc. and affiliates, Apache License 2.0.
+https://github.com/facebookincubator/muse-gadget-sdk
+
+gadget/ includes Lucide 0.468.0 icons under ISC, with Feather-derived portions
+under MIT. See gadget/native/LUCIDE-LICENSE.
+
+Third-party packages installed at build time keep their own licenses:
+tauri and its plugins (MIT OR Apache-2.0), tauri-nspanel (MIT OR Apache-2.0),
+security-framework (MIT OR Apache-2.0), marked (MIT),
+DOMPurify (MPL-2.0 OR Apache-2.0), and the Python packages pinned in
+gadget/uv.lock (cryptography: Apache-2.0 OR BSD-3-Clause; Pillow: MIT-CMU;
+cffi: MIT-0; pycparser: BSD-3-Clause).
+
+No logo, icon, image or video of Meta or Muse is included. When the user turns
+on "official app data", the app shows, on that Mac only, files that Meta's
+Muse desktop app already put there; nothing is copied into this repository.

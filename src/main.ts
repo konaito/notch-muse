@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { newMdState, openableHref, renderMarkdown, type MdState } from "./markdown";
 import { runBench } from "./bench";
+import { renderSetup, toggleSettings, type Settings, type Setup } from "./setup";
 
 export type Message = {
   key: string;
@@ -29,6 +30,9 @@ export type Snapshot = {
   videos?: Record<string, string>;
   geometry?: { notch_width: number; notch_height: number; has_notch: boolean };
   dev?: { force?: string | null; bench?: string | null };
+  setup?: Setup;
+  settings?: Settings;
+  links?: { sdk_tokens: string; sdk_terms: string };
   hotkey?: string;
   hotkey_ok?: boolean;
   mode?: Mode;
@@ -189,9 +193,13 @@ function isThinking(s: Snapshot): boolean {
 
 export type Status = "connecting" | "offline" | "thinking" | "unread" | "idle";
 
+/** Once connected in this launch, a lost connection reads "再接続中". */
+let everConnected = false;
+
 export function statusOf(s: Snapshot | null): Status {
   if (!s) return "connecting";
   if (s.backend === "another muse-mac is running" || s.backend === "gadget not installed") return "offline";
+  if (s.setup && s.setup.phase !== "none" && s.setup.phase !== "pairing") return "offline";
   if (s.state.connection !== "connected") return "connecting";
   if (isThinking(s)) return "thinking";
   if (unread && ui.mode !== "expanded") return "unread";
@@ -206,6 +214,9 @@ function renderStatus() {
   let label = LABELS[status];
   if (s?.backend === "another muse-mac is running") label = "別の muse-mac が動いています";
   if (s?.backend === "gadget not installed") label = "ガジェット未導入";
+  if (s?.setup && (s.setup.phase === "token" || s.setup.phase === "disclose")) label = "未接続";
+  if (s?.setup?.phase === "pairing") label = "ペアリング中";
+  if (status === "connecting" && s?.setup?.phase === "none" && everConnected) label = "再接続中";
   if (status === "thinking" && s?.activity) label = s.activity.slice(0, 24);
   if (island.dataset.status !== status) {
     island.dataset.status = status;
@@ -387,6 +398,8 @@ export function apply(s: Snapshot) {
     root.setProperty("--peek-h", `${s.shapes.peek.h}px`);
   }
   if (s.settle_ms) ui.closeMs = s.settle_ms.close;
+  if (s.state.connection === "connected") everConnected = true;
+  renderSetup(s);
   const grew = renderThread(s);
   afterContentChange(grew);
 
@@ -440,6 +453,16 @@ form.addEventListener("submit", async (event) => {
 
 input.addEventListener("keydown", (event) => {
   if (event.key === "Escape") close();
+});
+
+// The avatar opens Muse itself (the official app, or the web); it does not open or close the panel.
+avatarBox.addEventListener("mousedown", (event) => event.stopPropagation());
+avatarBox.addEventListener("click", () => void invoke("open_muse").catch(() => {}));
+
+const settingsButton = island.querySelector(".settings-button") as HTMLButtonElement;
+settingsButton.addEventListener("click", () => {
+  toggleSettings();
+  void invoke("focus_panel");
 });
 
 island.addEventListener("mousedown", (event) => {

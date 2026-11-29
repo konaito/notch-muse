@@ -65,5 +65,66 @@ window.__runTests = async function () {
   await sleep(200);
   const phone = [...document.querySelectorAll(".msg.muse")].find((el) => el.textContent.includes("電話への返事"));
   results.push({ name: "replies to other devices are not set apart", ok: !!phone && !phone.classList.contains("other") && !document.body.textContent.includes("別の端末"), detail: { classes: phone ? phone.className : null } });
+
+  // ---------- First-run form and the notch's left side ----------
+  const sheet = document.querySelector(".sheet");
+  const island = document.getElementById("island");
+  const visible = (el) => !!el && getComputedStyle(el).visibility !== "hidden" && getComputedStyle(el).display !== "none" && !el.closest("[hidden]");
+  const calls = (cmd) => __mock.calls.filter((c) => c.cmd === cmd);
+  const update = async (patch) => { Object.assign(snap, patch); __mock.emit("muse://update", snap); await sleep(150); };
+
+  // Clicking the avatar opens Muse and leaves the panel as it is.
+  const modeBefore = island.dataset.mode;
+  const avatar = document.querySelector(".avatar");
+  avatar.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+  avatar.click();
+  await sleep(100);
+  results.push({ name: "avatar opens Muse without toggling the panel", ok: calls("open_muse").length === 1 && island.dataset.mode === modeBefore, detail: { open_muse: calls("open_muse").length, mode: island.dataset.mode } });
+
+  // No pairing, no token: the form replaces the conversation, with a help button and the unofficial notice.
+  await update({ backend: "setup", state: { connection: "not paired" }, setup: { phase: "token", has_token: false, gadget_name: "MuseGadgetA1B2C3", error: null, advertisement: null, started_at: 0 } });
+  const help = sheet.querySelector("button.help");
+  results.push({ name: "unpaired shows the token form in place of the chat", ok: visible(sheet) && !visible(thread) && !visible(document.querySelector(".composer")) && !!sheet.querySelector("input[type=password]") && sheet.textContent.includes("Meta とは無関係の非公式アプリ"), detail: { sheet: visible(sheet), thread: visible(thread), status: document.querySelector(".status-text").textContent } });
+  help?.click();
+  await sleep(50);
+  const opened = __mock.calls.filter((c) => c.cmd === "plugin:opener|open_url").map((c) => c.args.url);
+  results.push({ name: "help button is labelled and opens the SDK token page", ok: !!help && help.getAttribute("aria-label") === "SDK トークンの取り方を開く" && help.offsetWidth >= 24 && opened.includes("https://gadgets.muse.ai/settings/sdk-tokens"), detail: { label: help?.getAttribute("aria-label"), width: help?.offsetWidth, opened } });
+
+  // Token saved: the disclosure comes before pairing; the start button waits for the checkbox.
+  await update({ setup: { ...snap.setup, phase: "disclose", has_token: true } });
+  const start = [...sheet.querySelectorAll("button")].find((b) => b.textContent === "ペアリングを始める");
+  const disabledFirst = !!start?.disabled;
+  sheet.querySelector(".check input[type=checkbox]:not(:checked)") && [...sheet.querySelectorAll(".check input")].pop().click();
+  [...sheet.querySelectorAll("button.seg")].find((b) => b.textContent === "Android")?.click();
+  await sleep(50);
+  const start2 = [...sheet.querySelectorAll("button")].find((b) => b.textContent === "ペアリングを始める");
+  start2?.click();
+  await sleep(50);
+  const pair = calls("start_pairing").pop();
+  results.push({ name: "disclosure precedes pairing and picks the advertisement", ok: disabledFirst && !start2.disabled && pair?.args.advertisement === "name-and-service" && sheet.textContent.includes("history.json"), detail: { disabledFirst, pair: pair?.args } });
+
+  // Pairing: the gadget name to pick in the phone app, and progress from /state.
+  await update({ state: { connection: "ready to pair", bluetooth: "advertising" }, setup: { ...snap.setup, phase: "pairing", advertisement: "name-and-service", started_at: Date.now() } });
+  const name = sheet.querySelector(".gadget-name")?.textContent;
+  results.push({ name: "pairing shows the gadget name and progress", ok: name === "MuseGadgetA1B2C3" && sheet.textContent.includes("Bluetooth でスマートフォンを待っています") && /あと \d+:\d\d/.test(sheet.textContent), detail: { name, status: document.querySelector(".status-text").textContent } });
+
+  // Paired and connected: chat again. Losing the connection says "再接続中", not the form.
+  await update({ backend: "running", state: { connection: "connected" }, setup: { ...snap.setup, phase: "none" } });
+  const chatBack = visible(thread) && !visible(sheet);
+  await update({ state: { connection: "connecting" } });
+  const label = document.querySelector(".status-text").textContent;
+  results.push({ name: "paired shows chat; a lost connection says 再接続中", ok: chatBack && !visible(sheet) && label === "再接続中", detail: { chatBack, label } });
+
+  // Settings: official app data toggle, off by default for a fresh install.
+  document.querySelector(".settings-button").click();
+  await sleep(50);
+  const toggle = sheet.querySelector(".check input");
+  const offByDefault = !!toggle && !toggle.checked;
+  toggle?.click();
+  await sleep(50);
+  const set = calls("set_settings").pop();
+  document.querySelector(".settings-button").click();
+  await sleep(50);
+  results.push({ name: "settings toggles reading the official app's data", ok: offByDefault && set?.args.settings.official_app_data === true && !visible(sheet), detail: { offByDefault, set: set?.args } });
   return results;
 };

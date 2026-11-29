@@ -16,6 +16,7 @@
   --notch-online: #34c759;
   --notch-offline: #71717b;
   --notch-link: #8ab4ff;
+  --notch-danger: #ff8a80;
   --background: #ffffff;
   --foreground: #09090b;
   --muted-foreground: #71717b;
@@ -483,4 +484,270 @@ body {
   border: 1px solid var(--notch-faint);
   border-radius: var(--radius-md);
   padding: 0 var(--space-2);
+}
+
+/* ---------- Avatar opens Muse ---------- */
+.avatar {
+  cursor: pointer;
+}
+
+/* ---------- Icon buttons (settings, help) ---------- */
+.icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--notch-faint);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--notch-foreground);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.icon-button:hover {
+  background: var(--notch-raised);
+}
+
+.icon-button svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Top-right of the open panel; outside the collapsed and peek shapes. */
+.settings-button {
+  position: absolute;
+  top: calc((var(--notch-h) - 28px) / 2);
+  right: var(--space-6);
+  border-color: transparent;
+  color: var(--notch-muted-foreground);
+}
+
+/* ---------- Sheet: first-run form and settings ---------- */
+#island:not([data-sheet="none"]) .body,
+#island:not([data-sheet="none"]) .composer {
+  visibility: hidden;
+}
+
+#island.peeking .sheet {
+  visibility: hidden;
+}
+
+.sheet {
+  position: absolute;
+  top: var(--notch-h);
+  left: 0;
+  right: 0;
+  bottom: 0;
+  overflow-y: auto;
+  padding: var(--space-2) var(--space-6) var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  scrollbar-width: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* A scrolling flex column would otherwise squeeze rows with overflow: hidden to nothing. */
+.sheet > * {
+  flex-shrink: 0;
+}
+
+.sheet[hidden] {
+  display: none;
+}
+
+.sheet::-webkit-scrollbar {
+  display: none;
+}
+
+.sheet p,
+.sheet ul,
+.sheet h2,
+.sheet h3 {
+  margin: 0;
+}
+
+.sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.sheet h2 {
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.sheet h3 {
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.sheet .fine,
+.sheet .label {
+  color: var(--notch-muted-foreground);
+  font-size: 12px;
+}
+
+.sheet .fine a {
+  margin-left: var(--space-1);
+  color: var(--notch-link);
+}
+
+.steps {
+  display: flex;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--notch-faint);
+  font-size: 12px;
+}
+
+.steps .current {
+  color: var(--notch-foreground);
+  font-weight: 600;
+}
+
+.steps .done {
+  color: var(--notch-muted-foreground);
+}
+
+.sheet ul.disclose,
+.sheet ul.progress {
+  padding-left: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.sheet ul.progress {
+  list-style: "○  ";
+  color: var(--notch-muted-foreground);
+}
+
+.sheet ul.progress li.ok {
+  list-style: "●  ";
+  color: var(--notch-foreground);
+}
+
+.sheet .row {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.sheet .row.end {
+  justify-content: flex-end;
+}
+
+.sheet input[type="password"] {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--notch-faint);
+  border-radius: var(--radius-lg);
+  background: var(--notch-raised);
+  color: var(--notch-foreground);
+  font: inherit;
+  outline: 0;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.sheet input[type="password"]:focus {
+  border-color: var(--notch-muted-foreground);
+}
+
+.sheet button:not(.icon-button) {
+  height: 36px;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--notch-faint);
+  border-radius: var(--radius-lg);
+  background: transparent;
+  color: var(--notch-foreground);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sheet button.primary {
+  border-color: var(--notch-foreground);
+  background: var(--notch-foreground);
+  color: var(--foreground);
+}
+
+.sheet button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.segmented {
+  display: inline-flex;
+  align-self: flex-start;
+  border: 1px solid var(--notch-faint);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+
+.sheet .segmented button.seg {
+  height: 32px;
+  border: 0;
+  border-radius: 0;
+  font-weight: 400;
+  color: var(--notch-muted-foreground);
+}
+
+.sheet .segmented button.seg.on {
+  background: var(--notch-raised);
+  color: var(--notch-foreground);
+  font-weight: 600;
+}
+
+.check {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+  cursor: pointer;
+}
+
+.check input {
+  margin: 4px 0 0;
+  accent-color: var(--notch-foreground);
+}
+
+.gadget-name {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-lg);
+  background: var(--notch-raised);
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: var(--text-lg);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  user-select: all;
+  -webkit-user-select: all;
+}
+
+.sheet .error {
+  color: var(--notch-danger);
+}
+
+.sheet .error[hidden] {
+  display: none;
 }

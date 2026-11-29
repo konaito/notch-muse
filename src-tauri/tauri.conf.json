@@ -34,9 +34,7 @@
       "csp": "default-src 'self'; img-src 'self' data:; media-src 'self' asset: http://asset.localhost; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost",
       "assetProtocol": {
         "enable": true,
-        "scope": [
-          "/Applications/Muse.app/Contents/Resources/Hatch*.mp4"
-        ]
+        "scope": []
       }
     },
     "macOSPrivateApi": true

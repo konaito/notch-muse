@@ -1,10 +1,11 @@
 mod backend;
 mod endo;
+mod keychain;
 #[cfg(target_os = "macos")]
 mod island;
 mod notch;
 
-use backend::Backend;
+use backend::{Backend, GadgetConfig, Settings};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,6 +22,12 @@ use tauri_nspanel::{tauri_panel, CollectionBehavior, ManagerExt, PanelLevel, Sty
 /// The global shortcut that opens Muse and focuses the input.
 pub const HOTKEY: &str = "Control+Alt+M";
 const LABEL: &str = "notch";
+/// Meta's official Muse desktop app.
+const OFFICIAL_APP_ID: &str = "com.meta.endo";
+/// Muse on the web: muse.ai lists "Web, iOS, Android" and has the log-in.
+const MUSE_WEB_URL: &str = "https://muse.ai/";
+/// SDK tokens are created on this page, which also explains them.
+pub const SDK_TOKEN_URL: &str = "https://gadgets.muse.ai/settings/sdk-tokens";
 
 #[cfg(target_os = "macos")]
 tauri_panel! {
@@ -233,6 +240,7 @@ fn get_snapshot(state: tauri::State<AppState>) -> Value {
     snapshot["geometry"] = json!(state.geometry);
     snapshot["dev"] = state.dev.clone();
     snapshot["hotkey"] = json!(HOTKEY);
+    snapshot["links"] = json!({ "sdk_tokens": SDK_TOKEN_URL, "sdk_terms": "https://gadgets.muse.ai/sdk-terms" });
     snapshot["hotkey_ok"] = json!(state.hotkey_ok.load(Ordering::SeqCst));
     snapshot["mode"] = json!(*state.mode.lock().unwrap());
     snapshot["settle_ms"] = json!({
@@ -245,6 +253,57 @@ fn get_snapshot(state: tauri::State<AppState>) -> Value {
         "expanded": island::shape(Mode::Expanded, state.geometry.notch_width, state.geometry.notch_height),
     });
     snapshot
+}
+
+/// First-run form: saves the SDK token in the Keychain.
+#[tauri::command]
+fn save_token(token: String, state: tauri::State<AppState>) -> Result<(), String> {
+    state.backend.save_token(&token)
+}
+
+/// First-run form, after the disclosure: opens the pairing window.
+#[tauri::command]
+fn start_pairing(advertisement: String, state: tauri::State<AppState>) -> Result<(), String> {
+    state.backend.start_pairing(&advertisement)
+}
+
+#[tauri::command]
+fn cancel_pairing(state: tauri::State<AppState>) {
+    state.backend.cancel_pairing();
+}
+
+#[tauri::command]
+fn set_settings(settings: Settings, app: AppHandle, state: tauri::State<AppState>) {
+    allow_official_videos(&app, settings.official_app_data);
+    state.backend.set_settings(settings);
+}
+
+/// Lets the page play the official app's bundled state videos only while the
+/// user allows reading the official app's data.
+fn allow_official_videos(app: &AppHandle, allow: bool) {
+    let scope = app.asset_protocol_scope();
+    for (_, path) in endo::bundled_videos() {
+        let _ = if allow { scope.allow_file(&path) } else { scope.forbid_file(&path) };
+    }
+}
+
+/// The avatar in the notch: brings the official Muse app forward if it is
+/// installed, otherwise opens Muse on the web.
+#[tauri::command]
+fn open_muse(app: AppHandle) -> Result<&'static str, String> {
+    let opened = std::process::Command::new("/usr/bin/open")
+        .args(["-b", OFFICIAL_APP_ID])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if opened {
+        return Ok("app");
+    }
+    use tauri_plugin_opener::OpenerExt as _;
+    app.opener().open_url(MUSE_WEB_URL, None::<&str>).map_err(|e| e.to_string())?;
+    Ok("web")
 }
 
 #[tauri::command]
@@ -348,14 +407,49 @@ fn make_panel(app: &AppHandle) {
 }
 
 
-fn gadget_dir() -> PathBuf {
-    std::env::var_os("MUSE_GADGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dirs_home().join("Documents/muse-gadget-macos"))
+/// The gadget runtime that scripts/install.sh builds. Override with MUSE_GADGET_DIR;
+/// NOTCHMUSE_STATE_DIR and NOTCHMUSE_KEYCHAIN_SERVICE separate a development
+/// copy from the real pairing and token.
+fn gadget_config() -> GadgetConfig {
+    let home = dirs_home();
+    GadgetConfig {
+        dir: std::env::var_os("MUSE_GADGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("Library/Application Support/NotchMuse/gadget")),
+        state_dir: std::env::var_os("NOTCHMUSE_STATE_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("Library/Application Support/MuseMacGadget")),
+        keychain_service: std::env::var("NOTCHMUSE_KEYCHAIN_SERVICE").unwrap_or_else(|_| "NotchMuse SDK token".into()),
+    }
 }
 
 fn dirs_home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// One-time move of a token from a muse-gadget-macos `.env` file into the
+/// Keychain (NOTCHMUSE_IMPORT_ENV_FILE). The file must be owner-only; its value
+/// is never printed.
+fn import_env_token(config: &GadgetConfig) {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let Some(path) = std::env::var_os("NOTCHMUSE_IMPORT_ENV_FILE") else { return };
+    if keychain::get(&config.keychain_service).is_some() {
+        return;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(&path) else { return };
+    if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 || meta.uid() != unsafe { libc::getuid() } || meta.len() > 4096 {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(&path) else { return };
+    let token = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .find_map(|l| l.strip_prefix("MUSE_SDK_TOKEN="))
+        .map(|v| v.trim_matches(|c| c == '"' || c == '\''));
+    if let Some(token) = token.filter(|t| backend::is_sdk_token(t)) {
+        let _ = keychain::set(&config.keychain_service, token);
+    }
 }
 
 /// Registers login launch only for an installed bundle, never a build directory.
@@ -405,7 +499,7 @@ pub fn run() {
                 })
                 .build(),
         )
-        .invoke_handler(tauri::generate_handler![get_snapshot, send_chat, set_mode, get_mode, focus_panel, release_panel, ui_event, bench_emit, bench_done])
+        .invoke_handler(tauri::generate_handler![get_snapshot, send_chat, set_mode, get_mode, focus_panel, release_panel, ui_event, bench_emit, bench_done, save_token, start_pairing, cancel_pairing, set_settings, open_muse])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -414,12 +508,18 @@ pub fn run() {
 
             let geometry = notch::read();
             let data_dir = app.path().app_data_dir()?;
-            migrate_from_old_name(&data_dir);
+            // Only the real app carries over the first build's data; a development copy starts empty.
+            if app.config().identifier == "jp.konaito.macmuse" {
+                migrate_from_old_name(&data_dir);
+            }
             let dev = json!({
                 "force": std::env::var("MUSE_NOTCH_FORCE").ok(),
                 "bench": std::env::var("MUSE_NOTCH_BENCH").ok(),
             });
-            let backend = Backend::new(gadget_dir(), data_dir, std::env::var("MUSE_NOTCH_DEV_SEND").ok());
+            let gadget = gadget_config();
+            import_env_token(&gadget);
+            let backend = Backend::new(gadget, data_dir, std::env::var("MUSE_NOTCH_DEV_SEND").ok());
+            allow_official_videos(app.handle(), backend.settings().official_app_data);
             backend.start(app.handle().clone());
             let forced = std::env::var("MUSE_NOTCH_FORCE").ok().and_then(|m| Mode::parse(&m));
             let bench = std::env::var("MUSE_NOTCH_BENCH").is_ok();
