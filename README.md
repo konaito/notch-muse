@@ -4,6 +4,8 @@ English | [日本語](README.ja.md)
 
 NotchMuse is a Tauri v2 app that lets Muse live in your Mac's notch. Muse and its status sit on either side of the notch; hover over it or press a hotkey and it grows down into a chat panel.
 
+Website: https://konaito.github.io/notch-muse/
+
 **NotchMuse is an unofficial app, not affiliated with Meta.** It is not made or endorsed by Meta. Muse is the name of Meta's product.
 
 Only the source is published. No prebuilt app (.app, DMG, Homebrew, …) is distributed. Everyone builds it on their own Mac and connects it with an SDK token created with their own Muse account.
@@ -13,6 +15,9 @@ Only the source is published. No prebuilt app (.app, DMG, Homebrew, …) is dist
 - Muse's avatar on the left of the notch, its status on the right. Clicking the avatar opens Muse: the official Muse desktop app if it is installed, otherwise Muse on the web (https://muse.ai/) in your browser. The muse.ai home page says Muse is available on "Web, iOS, Android" and has the log-in; a URL that goes straight to the chat has not been confirmed.
 - The right side normally says what Muse is doing (idle, working, making something, waiting for subagents, …). It switches to the number of pending approvals, or an unread mark for replies that reached another device and you have not seen yet. Approvals come first.
 - Hover over the notch or press `⌃⌥M` to open a 520 × 500 pt panel and talk to Muse. Replies render as Markdown.
+- What the conversation shows depends on the official-app-data setting:
+  - Off (default): what you send from this Mac, Muse's replies to it, and Muse's replies that reached your other devices. Questions you typed on your phone do not appear; the stream carries only Muse's side.
+  - On: also the recent messages of the official Muse app's main conversation, including the questions you typed on other devices, merged with this Mac's in time order.
 - When a reply or a display update arrives, one or two lines peek out under the notch for 6.5 seconds.
 - Text and images that Muse sends with `display.set_caption`, `display.draw_png` and `display.draw_url` appear in a display card at the end of the conversation.
 - On first use, a setup form takes the chat's place in the panel: SDK token, how your data is handled, Bluetooth pairing, and confirmation, all guided on screen.
