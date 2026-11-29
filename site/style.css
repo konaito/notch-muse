@@ -171,14 +171,27 @@ kbd {
   padding: 0 var(--space-4) 0 var(--space-3);
 }
 
-/* A neutral dot stands in for Muse's face; the page uses no character art. */
+/* Muse's avatar, clipped to a circle as in the app. The plain dot underneath shows if the image fails to load. */
 .notch-avatar {
+  flex: none;
+  position: relative;
   width: 22px;
   height: 22px;
+  overflow: hidden;
   border-radius: 50%; /* ui-lint-disable-line radius */
   background: var(--notch-faint);
   box-shadow: inset 0 0 0 1px var(--notch-muted-foreground);
 }
+.notch-avatar img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  /* Keep the alt text from drawing inside the dot while the image is missing. */
+  color: transparent;
+  font-size: 0;
+}
+.notch-avatar img[hidden] { display: none; }
 
 .notch-status {
   display: inline-flex;
@@ -516,6 +529,7 @@ section + section { border-top: 1px solid var(--border); }
   color: var(--muted-foreground);
 }
 .footer p { margin: 0; }
+.footer-note { margin-top: var(--space-2) !important; }
 .footer-links {
   display: flex;
   flex-wrap: wrap;
