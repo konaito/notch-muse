@@ -99,6 +99,16 @@
   // With reduced motion, demos show one still state instead of looping.
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+  // If the avatar cannot load, drop the image so the plain dot shows. The error may fire before this deferred script runs.
+  const avatar = notch.querySelector(".notch-avatar img");
+  if (avatar) {
+    const dropAvatar = () => {
+      avatar.hidden = true;
+    };
+    if (avatar.complete && avatar.naturalWidth === 0) dropAvatar();
+    else avatar.addEventListener("error", dropAvatar);
+  }
+
   let status = "idle";
   let peekKey = "";
   let userOpen = false; // opened by the visitor (hover, click, keys)
