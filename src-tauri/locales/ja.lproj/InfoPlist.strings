@@ -1,0 +1,2 @@
+/* Bluetooth の許可のダイアログ */
+"NSBluetoothAlwaysUsageDescription" = "NotchMuse は、スマートフォンの Muse アプリとペアリングするあいだだけ Bluetooth を使います。";

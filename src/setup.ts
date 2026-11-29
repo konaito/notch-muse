@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { errorText, t, type Key } from "./i18n";
 
 /**
  * The first-run form and the settings sheet. Both take the conversation's
@@ -58,8 +59,8 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLEl
 }
 
 function helpButton() {
-  const b = el("button", { type: "button", class: "icon-button help", title: "SDK トークンの取り方を開く" }, "?");
-  b.setAttribute("aria-label", "SDK トークンの取り方を開く");
+  const b = el("button", { type: "button", class: "icon-button help", title: t("setup.help") }, "?");
+  b.setAttribute("aria-label", t("setup.help"));
   b.addEventListener("click", () => void openUrl(TOKEN_URL));
   return b;
 }
@@ -74,11 +75,11 @@ function link(text: string, url: string) {
 }
 
 function unofficial() {
-  return el("p", { class: "fine" }, "NotchMuse は Meta とは無関係の非公式アプリです。", link("SDK の規約", TERMS_URL));
+  return el("p", { class: "fine" }, t("setup.unofficial"), link(t("setup.terms"), TERMS_URL));
 }
 
 function steps(phase: SetupPhase) {
-  const order: [SetupPhase, string][] = [["token", "トークン"], ["disclose", "データの扱い"], ["pairing", "ペアリング"]];
+  const order: [SetupPhase, string][] = [["token", t("setup.step.token")], ["disclose", t("setup.step.disclose")], ["pairing", t("setup.step.pairing")]];
   const at = order.findIndex(([p]) => p === phase);
   const ol = el("ol", { class: "steps" });
   order.forEach(([, label], i) => ol.append(el("li", { class: i === at ? "current" : i < at ? "done" : "" }, `${i + 1} ${label}`)));
@@ -86,7 +87,7 @@ function steps(phase: SetupPhase) {
 }
 
 function errorLine(text: string | null) {
-  const p = el("p", { class: "error" }, text ?? "");
+  const p = el("p", { class: "error" }, text ? errorText(text) : "");
   p.setAttribute("role", "alert");
   p.hidden = !text;
   return p;
@@ -95,8 +96,8 @@ function errorLine(text: string | null) {
 function tokenForm(onSaved?: () => void) {
   const form = el("form", { class: "token-form", autocomplete: "off" });
   const input = el("input", { type: "password", name: "token", placeholder: "mgst_…", spellcheck: false, maxLength: 80 });
-  input.setAttribute("aria-label", "SDK トークン");
-  const save = el("button", { type: "submit", class: "primary" }, "保存");
+  input.setAttribute("aria-label", t("setup.token.label"));
+  const save = el("button", { type: "submit", class: "primary" }, t("setup.token.save"));
   const err = errorLine(null);
   form.append(el("div", { class: "row" }, input, save), err);
   form.addEventListener("submit", async (event) => {
@@ -107,7 +108,7 @@ function tokenForm(onSaved?: () => void) {
       err.hidden = true;
       onSaved?.();
     } catch (e) {
-      err.textContent = String(e);
+      err.textContent = errorText(e);
       err.hidden = false;
     }
   });
@@ -123,21 +124,21 @@ function officialToggle(settings: Settings) {
     "label",
     { class: "check" },
     box,
-    el("span", {}, "公式 Muse アプリが入っていれば、そのキャッシュからアバターと会話の記録を読む（読むだけで、書き換えも送信もしません。オフでも使えます）"),
+    el("span", {}, t("setup.official")),
   );
 }
 
 function tokenStep(s: Setup) {
   return [
-    el("p", {}, "Muse の SDK トークンを入れてください。トークンは gadgets.muse.ai の SDK tokens のページで、自分の Muse アカウントで作ります。"),
+    el("p", {}, t("setup.token.intro")),
     tokenForm(),
     errorLine(s.error),
-    el("p", { class: "fine" }, "トークンはこの Mac のキーチェーンにだけ保存し、ペアリングのときにスマートフォンの Muse アプリへ渡します。トークンは自分専用です。人に渡さないでください。"),
+    el("p", { class: "fine" }, t("setup.token.note")),
   ];
 }
 
 function discloseStep(s: Setup, settings: Settings) {
-  const start = el("button", { type: "button", class: "primary", disabled: !acknowledged }, "ペアリングを始める");
+  const start = el("button", { type: "button", class: "primary", disabled: !acknowledged }, t("setup.start"));
   const ack = el("input", { type: "checkbox", checked: acknowledged });
   ack.addEventListener("change", () => {
     acknowledged = ack.checked;
@@ -157,57 +158,47 @@ function discloseStep(s: Setup, settings: Settings) {
     try {
       await invoke("start_pairing", { advertisement: platform });
     } catch (e) {
-      err.textContent = String(e);
+      err.textContent = errorText(e);
       err.hidden = false;
     }
   });
   const err = errorLine(s.error);
   return [
-    el("h3", {}, "NotchMuse がすること"),
+    el("h3", {}, t("setup.disclose.title")),
     el(
       "ul",
       { class: "disclose" },
-      el("li", {}, "Muse との会話は、Muse Gadget SDK の暗号化されたセッションで、Muse のサーバーとこの Mac のあいだを行き来します。"),
-      el("li", {}, `会話の記録は、この Mac の ${HISTORY_PATH} に保存します（最大2000件、本人だけが読める権限）。NotchMuse が会話をほかの場所へ送ることはありません。`),
-      el("li", {}, "返事を受け取るために、SDK に API の無い Muse の受信ストリームを使います。Muse 側の変更で動かなくなることがあります。"),
-      el("li", {}, "Bluetooth は、このあとのペアリングのあいだだけ使います。"),
+      el("li", {}, t("setup.disclose.session")),
+      el("li", {}, t("setup.disclose.history", { path: HISTORY_PATH })),
+      el("li", {}, t("setup.disclose.stream")),
+      el("li", {}, t("setup.disclose.bluetooth")),
     ),
     officialToggle(settings),
-    el("p", { class: "label" }, "スマートフォン"),
+    el("p", { class: "label" }, t("setup.phone")),
     el("div", { class: "segmented" }, choose("name-only", "iPhone"), choose("name-and-service", "Android")),
-    el("label", { class: "check" }, ack, el("span", {}, "読んだうえで、この Mac をガジェットとしてペアリングする")),
+    el("label", { class: "check" }, ack, el("span", {}, t("setup.ack"))),
     el("div", { class: "row end" }, start),
     err,
   ];
 }
 
-const BLUETOOTH: Record<string, string> = {
-  advertising: "Bluetooth でスマートフォンを待っています",
-  powered_on: "Bluetooth の準備ができました",
-  powered_off: "Bluetooth がオフです。コントロールセンターでオンにしてください",
-  unauthorized: "Bluetooth の許可がありません。システム設定 → プライバシーとセキュリティ → Bluetooth で NotchMuse を許可してください",
-  unsupported: "この Mac は Bluetooth LE の周辺機器になれません",
-  "transport error": "Bluetooth の部品が止まりました",
-  "setup complete": "ペアリングが終わりました",
-};
+const BLUETOOTH = new Set(["advertising", "powered_on", "powered_off", "unauthorized", "unsupported", "transport error", "setup complete"]);
 
 function pairingStep(s: Setup) {
-  const name = s.gadget_name ?? "（名前を読み込み中）";
-  const cancel = el("button", { type: "button" }, "止める");
+  const name = s.gadget_name ?? t("setup.pairing.loading");
+  const cancel = el("button", { type: "button" }, t("setup.pairing.stop"));
   cancel.addEventListener("click", () => void invoke("cancel_pairing"));
   const android = s.advertisement === "name-and-service";
   return [
-    el("p", {}, "スマートフォンの Muse アプリで、設定 → デバイス → デバイスを追加 を開き、次の名前を選んでください。"),
+    el("p", {}, t("setup.pairing.intro")),
     el("p", { class: "gadget-name" }, name),
-    el("p", { class: "fine" }, "コミュニティのデバイスについての確認が出たら受け入れ、ネットワークは「今の接続を使う」を選びます。"),
+    el("p", { class: "fine" }, t("setup.pairing.accept")),
     el("ul", { class: "progress" }),
     el("p", { class: "fine countdown" }),
     el(
       "p",
       { class: "fine" },
-      android
-        ? "Android 向けに、名前とサービスを一緒に知らせています。"
-        : "Android で名前が出ないときは、止めてから Android を選んでやり直してください。",
+      android ? t("setup.pairing.android") : t("setup.pairing.androidHint"),
     ),
     el("div", { class: "row end" }, cancel),
   ];
@@ -219,9 +210,10 @@ function updatePairing(s: Setup, state: Record<string, unknown>) {
   if (list) {
     const items: [boolean, string][] = [];
     const bt = typeof state.bluetooth === "string" ? state.bluetooth : "";
-    items.push([bt === "advertising" || bt === "setup complete", BLUETOOTH[bt] ?? "Bluetooth を準備しています"]);
-    if (state.phone_connected || state.pairing_confirmed) items.push([true, "スマートフォンがつながりました"]);
-    if (state.pairing_confirmed) items.push([true, "Muse が確認しました。つないでいます"]);
+    const btKey = `bt.${bt}`;
+    items.push([bt === "advertising" || bt === "setup complete", BLUETOOTH.has(bt) ? t(btKey as Key) : t("bt.preparing")]);
+    if (state.phone_connected || state.pairing_confirmed) items.push([true, t("setup.pairing.phone")]);
+    if (state.pairing_confirmed) items.push([true, t("setup.pairing.confirmed")]);
     const html = items.map(([ok, t]) => `${ok ? "●" : "○"} ${t}`).join("\n");
     if (list.getAttribute("data-text") !== html) {
       list.setAttribute("data-text", html);
@@ -233,20 +225,20 @@ function updatePairing(s: Setup, state: Record<string, unknown>) {
     const left = Math.max(0, s.started_at + PAIRING_WINDOW_MS - Date.now());
     const m = Math.floor(left / 60000);
     const sec = Math.floor((left % 60000) / 1000);
-    countdown.textContent = `あと ${m}:${String(sec).padStart(2, "0")} で待つのをやめます`;
+    countdown.textContent = t("setup.pairing.left", { time: `${m}:${String(sec).padStart(2, "0")}` });
   }
 }
 
 function settingsSheet(settings: Settings, s: Setup | undefined) {
-  const back = el("button", { type: "button" }, "戻る");
+  const back = el("button", { type: "button" }, t("settings.back"));
   back.addEventListener("click", () => toggleSettings(false));
   const saved = el("p", { class: "fine" }, "");
   return [
-    el("div", { class: "sheet-head" }, el("h2", {}, "設定"), helpButton()),
+    el("div", { class: "sheet-head" }, el("h2", {}, t("settings.title")), helpButton()),
     officialToggle(settings),
-    el("h3", {}, "SDK トークン"),
-    el("p", { class: "fine" }, s?.has_token ? "キーチェーンに保存してあります。入れ直すと置き換えます。" : "まだ保存していません。"),
-    tokenForm(() => (saved.textContent = "保存しました")),
+    el("h3", {}, t("settings.token")),
+    el("p", { class: "fine" }, s?.has_token ? t("settings.tokenSaved") : t("settings.tokenMissing")),
+    tokenForm(() => (saved.textContent = t("settings.saved"))),
     saved,
     unofficial(),
     el("div", { class: "row end" }, back),
@@ -259,6 +251,7 @@ export function renderSetup(snapshot: SetupSnapshot) {
   const settings = snapshot.settings ?? { official_app_data: false };
   const phase: SetupPhase = s?.phase ?? "none";
   const view = showingSettings ? "settings" : phase;
+  if (island.dataset.sheet !== view) void invoke("ui_event", { name: `sheet:${view}` }).catch(() => {});
   island.dataset.sheet = view;
   if (view === "none") {
     if (!sheet.hidden) sheet.hidden = true;
@@ -273,7 +266,7 @@ export function renderSetup(snapshot: SetupSnapshot) {
     if (view === "settings") body = settingsSheet(settings, s);
     else {
       const inner = phase === "token" ? tokenStep(s!) : phase === "disclose" ? discloseStep(s!, settings) : pairingStep(s!);
-      body = [el("div", { class: "sheet-head" }, el("h2", {}, "NotchMuse をつなぐ"), helpButton()), steps(phase), ...inner, unofficial()];
+      body = [el("div", { class: "sheet-head" }, el("h2", {}, t("setup.title")), helpButton()), steps(phase), ...inner, unofficial()];
     }
     sheet.replaceChildren(...body);
     sheet.hidden = false;

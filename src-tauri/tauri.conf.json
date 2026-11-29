@@ -53,6 +53,10 @@
     ],
     "macOS": {
       "minimumSystemVersion": "14.0"
+    },
+    "resources": {
+      "locales/en.lproj/InfoPlist.strings": "en.lproj/InfoPlist.strings",
+      "locales/ja.lproj/InfoPlist.strings": "ja.lproj/InfoPlist.strings"
     }
   }
 }

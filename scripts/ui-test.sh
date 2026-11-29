@@ -19,17 +19,24 @@ SERVER=$!
 trap 'kill $SERVER 2>/dev/null; rm -rf "$WORK"' EXIT
 sleep 0.5
 agent-browser --session notchmuse-uitest set viewport 548 524 >/dev/null
+# Japanese first, then the page again with an English macOS language.
 agent-browser --session notchmuse-uitest open "http://127.0.0.1:$PORT/" >/dev/null
 sleep 1
 agent-browser --session notchmuse-uitest eval "window.__runTests().then(r => JSON.stringify(r))" > "$WORK/out.txt" 2>&1 || true
+agent-browser --session notchmuse-uitest open "http://127.0.0.1:$PORT/#en" >/dev/null
+agent-browser --session notchmuse-uitest reload >/dev/null 2>&1 || true
+sleep 1
+agent-browser --session notchmuse-uitest eval "window.__runTests().then(r => JSON.stringify(r))" > "$WORK/out-en.txt" 2>&1 || true
 agent-browser --session notchmuse-uitest close >/dev/null 2>&1 || true
-python3 - "$WORK/out.txt" <<'PY'
+python3 - "$WORK/out.txt" "$WORK/out-en.txt" <<'PY'
 import json, sys
-raw = open(sys.argv[1]).read().strip().splitlines()[-1]
-try:
-    r = json.loads(json.loads(raw))
-except Exception:
-    print("could not run tests:", raw[:300]); sys.exit(2)
+r = []
+for path in sys.argv[1:]:
+    raw = open(path).read().strip().splitlines()[-1]
+    try:
+        r += json.loads(json.loads(raw))
+    except Exception:
+        print("could not run tests:", raw[:300]); sys.exit(2)
 bad = 0
 for t in r:
     print(("PASS " if t["ok"] else "FAIL ") + t["name"], json.dumps(t["detail"], ensure_ascii=False))

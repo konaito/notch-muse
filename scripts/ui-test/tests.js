@@ -1,5 +1,6 @@
 // UI tests run inside the page. Each returns { name, ok, detail }.
 window.__runTests = async function () {
+  if (document.documentElement.lang === "en") return window.__runEnglishTests();
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
   const thread = document.querySelector(".thread");
@@ -65,6 +66,22 @@ window.__runTests = async function () {
   await sleep(200);
   const phone = [...document.querySelectorAll(".msg.muse")].find((el) => el.textContent.includes("電話への返事"));
   results.push({ name: "replies to other devices are not set apart", ok: !!phone && !phone.classList.contains("other") && !document.body.textContent.includes("別の端末"), detail: { classes: phone ? phone.className : null } });
+
+  // Hover opens without focus; a click on the open panel (not on text being selected)
+  // puts the caret in the input in one go.
+  close();
+  await sleep(600);
+  open();
+  await sleep(600);
+  const hoverFocus = document.activeElement === document.querySelector(".composer input");
+  document.querySelector(".top").dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+  document.querySelector(".top").dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+  document.querySelector(".top").click();
+  await sleep(100);
+  const clickFocus = document.activeElement === document.querySelector(".composer input");
+  const focusCalls = __mock.calls.filter((c) => c.cmd === "focus_panel").length;
+  document.querySelector(".composer input").blur();
+  results.push({ name: "clicking the open panel focuses the input; hover does not", ok: !hoverFocus && clickFocus && focusCalls > 0, detail: { hoverFocus, clickFocus, focusCalls } });
 
   // ---------- First-run form and the notch's left side ----------
   const sheet = document.querySelector(".sheet");
@@ -165,5 +182,54 @@ window.__runTests = async function () {
   snap.messages = [...snap.messages, { key: "t:mine", role: "muse", text: "この Mac への返事", status: "done", at: 300, mine: true }];
   await update({});
   results.push({ name: "unread clears when seen; this Mac's replies do not mark it", ok: stillUnread === "unread" && afterOpen !== "unread" && island.dataset.status !== "unread", detail: { stillUnread, afterOpen, now: island.dataset.status } });
+
+  // ---------- Key hint and IME ----------
+  const field = document.querySelector(".composer input");
+  const chip = document.querySelector(".hotkey");
+  close();
+  await sleep(600);
+  open();
+  await sleep(600);
+  field.focus();
+  const widthBefore = field.getBoundingClientRect().width;
+  const emptyHint = chip.classList.contains("typing");
+  // Composing Japanese: the hint stays, and the confirming Return does not send.
+  const sendsBefore = calls("send_chat").length;
+  field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+  field.value = "こんにちは";
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  const hintWhileComposing = chip.classList.contains("typing");
+  const enter = new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, isComposing: true, bubbles: true, cancelable: true });
+  field.dispatchEvent(enter);
+  field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+  await sleep(50);
+  const hintAfterCommit = chip.classList.contains("typing");
+  const widthAfter = field.getBoundingClientRect().width;
+  const sentDuringIme = calls("send_chat").length - sendsBefore;
+  field.value = "";
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  const hintCleared = !chip.classList.contains("typing");
+  results.push({ name: "key hint switches to Return after typing, not while composing", ok: !emptyHint && !hintWhileComposing && hintAfterCommit && hintCleared && enter.defaultPrevented && sentDuringIme === 0 && Math.abs(widthAfter - widthBefore) < 0.5, detail: { emptyHint, hintWhileComposing, hintAfterCommit, hintCleared, prevented: enter.defaultPrevented, sentDuringIme, widthBefore, widthAfter, label: chip.getAttribute("aria-label") } });
+  return results;
+};
+
+window.__runEnglishTests = async function () {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const snap = __mock.snap;
+  const update = async (patch) => { Object.assign(snap, patch); __mock.emit("muse://update", snap); await sleep(150); };
+  const results = [];
+  const label = () => document.querySelector(".status-text").textContent;
+  const sheet = document.querySelector(".sheet");
+  await update({ activity_code: "waiting_for_subagents" });
+  const activity = label();
+  await update({ pending_approvals: 3 });
+  const approvals = label();
+  await update({ pending_approvals: 0, backend: "setup", state: { connection: "not paired" }, setup: { phase: "token", has_token: false, gadget_name: "MuseGadgetA1B2C3", error: "token_shape", advertisement: null, started_at: 0 } });
+  const help = sheet.querySelector("button.help");
+  const formText = sheet.textContent;
+  const placeholder = document.querySelector(".composer input").placeholder;
+  results.push({ name: "English labels, form and errors", ok: activity === "Waiting for subagents" && approvals === "3 to approve" && label() === "Not connected" && help?.getAttribute("aria-label") === "How to get an SDK token" && formText.includes("Connect NotchMuse") && formText.includes("not affiliated with Meta") && formText.includes("starts with mgst_") && placeholder === "Message Muse" && !/[ぁ-んァ-ヶ一-龠]/.test(formText), detail: { activity, approvals, status: label(), help: help?.getAttribute("aria-label"), placeholder, sample: formText.slice(0, 80) } });
+  await update({ setup: { ...snap.setup, phase: "disclose", has_token: true, error: null } });
+  results.push({ name: "English disclosure", ok: sheet.textContent.includes("What NotchMuse does") && sheet.textContent.includes("Start pairing") && !/[ぁ-んァ-ヶ一-龠]/.test(sheet.textContent), detail: { sample: sheet.textContent.slice(0, 120) } });
   return results;
 };

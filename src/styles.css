@@ -143,7 +143,10 @@ body {
 }
 
 .status-text {
-  left: calc(50% + var(--notch-w) / 2 + 52px);
+  left: calc(50% + var(--notch-w) / 2 + 36px);
+  /* From beside the mark to the panel's edge; longer English labels end in an ellipsis
+     and show in full as a tooltip. */
+  max-width: calc(var(--open-w) / 2 - var(--notch-w) / 2 - 36px - 16px);
   color: var(--notch-muted-foreground);
 }
 
@@ -505,7 +508,12 @@ body {
   color: var(--notch-muted-foreground);
 }
 
+/* Both hints sit in one fixed-width box and cross-fade, so the input never shifts. */
 .hotkey {
+  position: relative;
+  display: inline-grid;
+  min-width: 3.4em;
+  text-align: center;
   flex: none;
   font: inherit;
   font-size: var(--text-sm);
@@ -553,11 +561,9 @@ body {
   stroke-linejoin: round;
 }
 
-/* Top-right of the open panel; outside the collapsed and peek shapes. */
+/* At the end of the input row, beside the key hint. */
 .settings-button {
-  position: absolute;
-  top: calc((var(--notch-h) - 28px) / 2);
-  right: var(--space-6);
+  margin-right: calc(-1 * var(--space-2));
   border-color: transparent;
   color: var(--notch-muted-foreground);
 }
@@ -779,4 +785,18 @@ body {
 
 .sheet .error[hidden] {
   display: none;
+}
+
+.hotkey > span {
+  grid-area: 1 / 1;
+  transition: opacity 120ms ease;
+}
+
+.hotkey .key-send,
+.hotkey.typing .key-open {
+  opacity: 0;
+}
+
+.hotkey.typing .key-send {
+  opacity: 1;
 }

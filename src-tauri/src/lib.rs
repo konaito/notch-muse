@@ -54,6 +54,8 @@ const LEAVE_CLOSE: Duration = Duration::from_millis(100);
 
 struct AppState {
     backend: Arc<Backend>,
+    /// macOS's first preferred language ("ja-JP", "en-US", ...); honours `-AppleLanguages`.
+    lang: String,
     geometry: notch::Geometry,
     dev: Value,
     hotkey_ok: AtomicBool,
@@ -178,7 +180,8 @@ fn ui_event(name: String, app: AppHandle) {
     const ALLOWED: &[&str] = &[
         "hover:in", "hover:out", "key:in", "key:out", "hotkey",
         "mode:collapsed", "mode:peek", "mode:expanded", "send:ok", "send:error",
-        "status:connecting", "status:offline", "status:thinking", "status:unread", "status:idle",
+        "status:connecting", "status:offline", "status:thinking", "status:unread", "status:idle", "status:approval",
+        "sheet:none", "sheet:token", "sheet:disclose", "sheet:pairing", "sheet:settings",
     ];
     if !ALLOWED.contains(&name.as_str()) {
         return;
@@ -240,6 +243,7 @@ fn get_snapshot(state: tauri::State<AppState>) -> Value {
     snapshot["geometry"] = json!(state.geometry);
     snapshot["dev"] = state.dev.clone();
     snapshot["hotkey"] = json!(HOTKEY);
+    snapshot["lang"] = json!(state.lang);
     snapshot["links"] = json!({ "sdk_tokens": SDK_TOKEN_URL, "sdk_terms": "https://gadgets.muse.ai/sdk-terms" });
     snapshot["hotkey_ok"] = json!(state.hotkey_ok.load(Ordering::SeqCst));
     snapshot["mode"] = json!(*state.mode.lock().unwrap());
@@ -423,6 +427,19 @@ fn gadget_config() -> GadgetConfig {
     }
 }
 
+/// The first of the user's preferred languages. Launch arguments such as
+/// `-AppleLanguages "(en)"` override it for one run without changing settings.
+fn preferred_language() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        let languages = objc2_foundation::NSLocale::preferredLanguages();
+        if let Some(first) = languages.firstObject() {
+            return first.to_string();
+        }
+    }
+    "en".into()
+}
+
 fn dirs_home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
 }
@@ -520,11 +537,24 @@ pub fn run() {
             import_env_token(&gadget);
             let backend = Backend::new(gadget, data_dir, std::env::var("MUSE_NOTCH_DEV_SEND").ok());
             allow_official_videos(app.handle(), backend.settings().official_app_data);
+            // Development only: start pairing at launch, honoured only with a separate state directory.
+            if std::env::var_os("NOTCHMUSE_STATE_DIR").is_some() {
+                if let Ok(mode) = std::env::var("NOTCHMUSE_DEV_START_PAIRING") {
+                    // A synthetic token, saved by this app into its own development Keychain item,
+                    // so reading it back raises no Keychain prompt. Never the real item.
+                    let service = std::env::var("NOTCHMUSE_KEYCHAIN_SERVICE").unwrap_or_default();
+                    if !service.is_empty() && service != "NotchMuse SDK token" {
+                        let _ = backend.save_token(&format!("mgst_{}A", "Z".repeat(42)));
+                        let _ = backend.start_pairing(&mode);
+                    }
+                }
+            }
             backend.start(app.handle().clone());
             let forced = std::env::var("MUSE_NOTCH_FORCE").ok().and_then(|m| Mode::parse(&m));
             let bench = std::env::var("MUSE_NOTCH_BENCH").is_ok();
             app.manage(AppState {
                 backend,
+                lang: preferred_language(),
                 geometry,
                 dev,
                 hotkey_ok: false.into(),

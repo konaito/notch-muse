@@ -5,7 +5,7 @@
   const SNAP = {
     backend: "running", state: { connection: "connected", caption: "", image_revision: 0 }, activity: "", messages: lines, image: null,
     geometry: { notch_width: 220, notch_height: 38, has_notch: true }, dev: { force: null, bench: null }, hotkey: "Control+Alt+M", hotkey_ok: true,
-    mode: "collapsed", setup: { phase: "none", has_token: true, gadget_name: null, error: null, advertisement: null, started_at: 0 }, settings: { official_app_data: false }, settle_ms: { open: 450, close: 450 },
+    mode: "collapsed", lang: location.hash.includes("en") ? "en-US" : "ja-JP", setup: { phase: "none", has_token: true, gadget_name: null, error: null, advertisement: null, started_at: 0 }, settings: { official_app_data: false }, settle_ms: { open: 450, close: 450 },
     shapes: { collapsed: { w: 308, h: 38, radius: 12, ear: 8 }, peek: { w: 480, h: 96, radius: 20, ear: 14 }, expanded: { w: 520, h: 500, radius: 32, ear: 14 } },
   };
   let cb = 0;

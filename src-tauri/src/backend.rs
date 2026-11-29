@@ -414,7 +414,7 @@ impl Backend {
                 let mut inner = self.inner.lock().unwrap();
                 inner.setup.has_token = false;
                 inner.setup.requested = None;
-                inner.setup.error = Some("キーチェーンから SDK トークンを読めませんでした。入れ直してください。".into());
+                inner.setup.error = Some("keychain_read".into());
                 continue;
             }
             let mut command = Command::new(&exe);
@@ -513,9 +513,9 @@ impl Backend {
     pub fn save_token(&self, token: &str) -> Result<(), String> {
         let token = token.trim();
         if !is_sdk_token(token) {
-            return Err("SDK トークンの形が違います。mgst_ で始まる48文字です".into());
+            return Err("token_shape".into());
         }
-        crate::keychain::set(&self.gadget.keychain_service, token).map_err(|_| "キーチェーンに保存できませんでした".to_string())?;
+        crate::keychain::set(&self.gadget.keychain_service, token).map_err(|_| "keychain_write".to_string())?;
         let mut inner = self.inner.lock().unwrap();
         inner.setup.has_token = true;
         inner.setup.error = None;
@@ -530,10 +530,10 @@ impl Backend {
         }
         let mut inner = self.inner.lock().unwrap();
         if inner.setup.paired {
-            return Err("already paired".into());
+            return Err("already_paired".into());
         }
         if !inner.setup.has_token {
-            return Err("SDK トークンがまだありません".into());
+            return Err("no_token".into());
         }
         inner.setup.requested = Some(advertisement.to_string());
         inner.setup.error = None;
@@ -632,6 +632,14 @@ impl Backend {
     fn poll(self: Arc<Self>, app: AppHandle) {
         let mut last_save = Instant::now();
         while !self.quitting.load(Ordering::SeqCst) {
+            // A successful `pair` keeps running as the live session; the form goes away
+            // as soon as the pairing is saved, not when the process exits.
+            let pairing = self.inner.lock().unwrap().setup.pairing;
+            if pairing && self.pairing_exists() {
+                let mut inner = self.inner.lock().unwrap();
+                inner.setup.paired = true;
+                inner.setup.requested = None;
+            }
             self.refresh_endo();
             self.poll_once();
             if last_save.elapsed() > Duration::from_secs(1) {
@@ -732,13 +740,13 @@ impl Backend {
     pub fn send(&self, text: &str) -> Result<(), String> {
         let text = text.trim();
         if text.is_empty() || text.chars().count() > 2000 {
-            return Err("メッセージは1〜2000文字にしてください".into());
+            return Err("send_length".into());
         }
         let (port, token) = {
             let inner = self.inner.lock().unwrap();
             match (inner.port, inner.token.clone()) {
                 (Some(p), Some(t)) => (p, t),
-                _ => return Err("Muse とまだつながっていません".into()),
+                _ => return Err("not_connected".into()),
             }
         };
         let origin = format!("http://127.0.0.1:{port}");
@@ -749,11 +757,11 @@ impl Backend {
             .header("X-Preview-Token", token)
             .json(&json!({ "text": text }))
             .send()
-            .map_err(|_| "送信できませんでした".to_string())?;
+            .map_err(|_| "send_failed".to_string())?;
         match response.status().as_u16() {
             202 => Ok(()),
-            409 => Err("Muse とまだつながっていません".into()),
-            _ => Err("送信できませんでした".into()),
+            409 => Err("not_connected".into()),
+            _ => Err("send_failed".into()),
         }
     }
 
@@ -841,17 +849,18 @@ pub fn parse_identity(stdout: &str) -> Option<String> {
         .filter(|n| n.starts_with("MuseGadget") && n.len() <= 32 && n.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
+/// Error codes, not sentences: the page shows them in the user's language (src/i18n.ts).
 fn pairing_error(window_closed: bool, last_line: &str) -> String {
     if window_closed {
-        return "10分のあいだにペアリングが終わらなかったので止めました。もう一度始められます。".into();
+        return "window_closed".into();
     }
     if last_line.contains("Build the native adapter") {
-        return "Bluetooth の部品が入っていません。scripts/install.sh をもう一度実行してください。".into();
+        return "native_missing".into();
     }
     if last_line.is_empty() {
-        return "ペアリングが途中で止まりました。もう一度始められます。".into();
+        return "pairing_stopped".into();
     }
-    format!("ペアリングが止まりました: {last_line}")
+    format!("pairing_stopped_detail:{last_line}")
 }
 
 fn process_command(pid: i32) -> Option<String> {
