@@ -360,6 +360,8 @@ h1 {
   font-weight: 600;
   letter-spacing: -0.01em;
 }
+/* Keeps a Japanese phrase on one line, so headings wrap between phrases. */
+.phrase { display: inline-block; }
 .lead {
   max-width: 600px;
   margin: var(--space-6) 0 0;
