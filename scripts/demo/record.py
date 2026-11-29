@@ -22,6 +22,7 @@ the Android SDK (ANDROID_HOME, default ~/Library/Android/sdk) for the clipboard 
 Screen Recording and Accessibility permissions for the terminal. Set DEMO_FOCUS_SHORTCUT to the
 name of a Shortcuts shortcut that toggles a Focus to silence notifications while recording.
 Output goes to ~/Movies/notch-muse-demo/ (override with DEMO_OUT).
+With --keep-desktop, Dia is not needed; with --no-phone, adb, javac and the Android SDK are not needed.
 """
 
 import base64
