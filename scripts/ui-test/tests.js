@@ -73,14 +73,14 @@ window.__runTests = async function () {
   await sleep(600);
   open();
   await sleep(600);
-  const hoverFocus = document.activeElement === document.querySelector(".composer input");
+  const hoverFocus = document.activeElement === document.querySelector(".composer [name=text]");
   document.querySelector(".top").dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
   document.querySelector(".top").dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
   document.querySelector(".top").click();
   await sleep(100);
-  const clickFocus = document.activeElement === document.querySelector(".composer input");
+  const clickFocus = document.activeElement === document.querySelector(".composer [name=text]");
   const focusCalls = __mock.calls.filter((c) => c.cmd === "focus_panel").length;
-  document.querySelector(".composer input").blur();
+  document.querySelector(".composer [name=text]").blur();
   results.push({ name: "clicking the open panel focuses the input; hover does not", ok: !hoverFocus && clickFocus && focusCalls > 0, detail: { hoverFocus, clickFocus, focusCalls } });
 
   // ---------- First-run form and the notch's left side ----------
@@ -185,7 +185,7 @@ window.__runTests = async function () {
   results.push({ name: "unread clears when seen; this Mac's replies do not mark it", ok: stillUnread === "unread" && afterOpen !== "unread" && island.dataset.status !== "unread", detail: { stillUnread, afterOpen, now: island.dataset.status } });
 
   // ---------- Key hint and IME ----------
-  const field = document.querySelector(".composer input");
+  const field = document.querySelector(".composer [name=text]");
   const chip = document.querySelector(".hotkey");
   close();
   await sleep(600);
@@ -211,6 +211,40 @@ window.__runTests = async function () {
   field.dispatchEvent(new Event("input", { bubbles: true }));
   const hintCleared = !chip.classList.contains("typing");
   results.push({ name: "key hint switches to Return after typing, not while composing", ok: !emptyHint && !hintWhileComposing && hintAfterCommit && hintCleared && enter.defaultPrevented && sentDuringIme === 0 && Math.abs(widthAfter - widthBefore) < 0.5, detail: { emptyHint, hintWhileComposing, hintAfterCommit, hintCleared, prevented: enter.defaultPrevented, sentDuringIme, widthBefore, widthAfter, label: chip.getAttribute("aria-label") } });
+
+  // The confirming Return after compositionend (keyCode 229 only) neither sends nor adds a line, with or without Shift.
+  const late = [false, true].map((shiftKey) => {
+    const e = new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, isComposing: false, shiftKey, bubbles: true, cancelable: true });
+    field.dispatchEvent(e);
+    return e.defaultPrevented;
+  });
+  results.push({ name: "a late IME Return (229) never sends, with or without Shift", ok: late.every(Boolean) && calls("send_chat").length === sendsBefore, detail: { prevented: late, sent: calls("send_chat").length - sendsBefore } });
+
+  // The field grows with its lines, stops at six and scrolls inside; the conversation
+  // keeps its bottom in view; after sending it is one line again.
+  {
+    const oneLine = field.offsetHeight;
+    const bodyBottom = () => Math.round(document.querySelector(".body").getBoundingClientRect().bottom);
+    const composerTop = () => Math.round(document.querySelector(".composer").getBoundingClientRect().top);
+    const setText = (text) => { field.value = text; field.dispatchEvent(new Event("input", { bubbles: true })); };
+    setText("1\n2\n3");
+    await frame();
+    const three = field.offsetHeight;
+    const gapThree = gap();
+    setText(Array.from({ length: 12 }, (_, i) => `行 ${i + 1}`).join("\n"));
+    await frame();
+    const twelve = field.offsetHeight;
+    const scrollsInside = field.scrollHeight > field.clientHeight;
+    const gapTwelve = gap();
+    const clear = composerTop() - bodyBottom();
+    const before = calls("send_chat").length;
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await sleep(50);
+    await frame();
+    const sentText = calls("send_chat").slice(before).map((c) => c.args.text);
+    const after = field.offsetHeight;
+    results.push({ name: "multi-line input grows to six lines, then scrolls; back to one line after sending", ok: oneLine === 28 && three === 68 && twelve === 128 && scrollsInside && gapThree <= 2 && gapTwelve <= 2 && clear >= 0 && after === 28 && sentText.length === 1 && sentText[0].split("\n").length === 12 && gap() <= 2, detail: { oneLine, three, twelve, scrollsInside, gapThree, gapTwelve, clear, after, sentLines: sentText[0]?.split("\n").length } });
+  }
   return results;
 };
 
@@ -228,9 +262,22 @@ window.__runEnglishTests = async function () {
   await update({ pending_approvals: 0, backend: "setup", state: { connection: "not paired" }, setup: { phase: "token", has_token: false, gadget_name: "MuseGadgetA1B2C3", error: "token_shape", advertisement: null, started_at: 0 } });
   const help = sheet.querySelector("button.help");
   const formText = sheet.textContent;
-  const placeholder = document.querySelector(".composer input").placeholder;
+  const placeholder = document.querySelector(".composer [name=text]").placeholder;
   results.push({ name: "English labels, form and errors", ok: activity === "Waiting for subagents" && approvals === "3 to approve" && label() === "Not connected" && help?.getAttribute("aria-label") === "How to get an SDK token" && formText.includes("Connect NotchMuse") && formText.includes("not affiliated with Meta") && formText.includes("starts with mgst_") && placeholder === "Message Muse" && !/[ぁ-んァ-ヶ一-龠]/.test(formText), detail: { activity, approvals, status: label(), help: help?.getAttribute("aria-label"), placeholder, sample: formText.slice(0, 80) } });
   await update({ setup: { ...snap.setup, phase: "disclose", has_token: true, error: null } });
   results.push({ name: "English disclosure", ok: sheet.textContent.includes("What NotchMuse does") && sheet.textContent.includes("Start pairing") && !/[ぁ-んァ-ヶ一-龠]/.test(sheet.textContent), detail: { sample: sheet.textContent.slice(0, 120) } });
   return results;
+};
+
+// Read by ui-test.sh between real key presses (agent-browser), which a synthetic
+// KeyboardEvent cannot stand in for: only real keys insert a line break or submit.
+window.__composerProbe = function () {
+  const field = document.querySelector(".composer [name=text]");
+  const rect = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map((n) => Math.round(n * 10) / 10); };
+  return {
+    value: field.value,
+    focused: document.activeElement === field,
+    sent: __mock.calls.filter((c) => c.cmd === "send_chat").map((c) => c.args.text),
+    rects: [...document.querySelector(".composer").children].map(rect).concat([rect(document.querySelector(".composer"))]),
+  };
 };
