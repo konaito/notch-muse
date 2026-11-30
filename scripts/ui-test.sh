@@ -27,16 +27,37 @@ agent-browser --session notchmuse-uitest open "http://127.0.0.1:$PORT/#en" >/dev
 agent-browser --session notchmuse-uitest reload >/dev/null 2>&1 || true
 sleep 1
 agent-browser --session notchmuse-uitest eval "window.__runTests().then(r => JSON.stringify(r))" > "$WORK/out-en.txt" 2>&1 || true
-agent-browser --session notchmuse-uitest close >/dev/null 2>&1 || true
-python3 - "$WORK/out.txt" "$WORK/out-en.txt" <<'PY'
+# Real keystrokes in a fresh page: Shift+Return adds a line, Return sends.
+AB="agent-browser --session notchmuse-uitest"
+$AB open "http://127.0.0.1:$PORT/" >/dev/null
+sleep 1
+$AB focus ".composer [name=text]" >/dev/null
+$AB eval "JSON.stringify(window.__composerProbe())" > "$WORK/keys-empty.txt" 2>&1 || true
+$AB keyboard type "line one" >/dev/null
+$AB press Shift+Enter >/dev/null
+$AB keyboard type "line two" >/dev/null
+$AB eval "JSON.stringify(window.__composerProbe())" > "$WORK/keys-typed.txt" 2>&1 || true
+$AB press Enter >/dev/null
+sleep 0.3
+$AB eval "JSON.stringify(window.__composerProbe())" > "$WORK/keys-sent.txt" 2>&1 || true
+$AB close >/dev/null 2>&1 || true
+python3 - "$WORK/out.txt" "$WORK/out-en.txt" "$WORK/keys-typed.txt" "$WORK/keys-sent.txt" "$WORK/keys-empty.txt" <<'PY'
 import json, sys
 r = []
-for path in sys.argv[1:]:
-    raw = open(path).read().strip().splitlines()[-1]
+def last(path):
+    return json.loads(json.loads(open(path).read().strip().splitlines()[-1]))
+for path in sys.argv[1:3]:
     try:
-        r += json.loads(json.loads(raw))
+        r += last(path)
     except Exception:
-        print("could not run tests:", raw[:300]); sys.exit(2)
+        print("could not run tests:", open(path).read()[:300]); sys.exit(2)
+try:
+    typed, sent = last(sys.argv[3]), last(sys.argv[4])
+except Exception:
+    print("could not run key tests:", open(sys.argv[3]).read()[:300]); sys.exit(2)
+detail = {"emptyRects": last(sys.argv[5])["rects"], "typed": typed["value"], "sentWhileTyping": typed["sent"], "sent": sent["sent"], "after": sent["value"], "focused": typed["focused"]}
+r.append({"name": "real keys: Shift+Return adds a line and does not send", "ok": typed["focused"] and typed["value"] == "line one\nline two" and typed["sent"] == [], "detail": detail})
+r.append({"name": "real keys: Return sends the lines as typed and clears the field", "ok": sent["sent"] == ["line one\nline two"] and sent["value"] == "", "detail": detail})
 bad = 0
 for t in r:
     print(("PASS " if t["ok"] else "FAIL ") + t["name"], json.dumps(t["detail"], ensure_ascii=False))
