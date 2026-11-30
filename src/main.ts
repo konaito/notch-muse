@@ -54,7 +54,7 @@ const statusText = island.querySelector(".status-text") as HTMLSpanElement;
 const statusMark = island.querySelector(".status") as HTMLSpanElement;
 const avatarBox = island.querySelector(".avatar") as HTMLSpanElement;
 export const form = island.querySelector(".composer") as HTMLFormElement;
-export const input = form.querySelector("input") as HTMLInputElement;
+export const input = form.querySelector("textarea") as HTMLTextAreaElement;
 const hotkeyChip = form.querySelector(".hotkey") as HTMLElement;
 const newMessages = island.querySelector(".new-messages") as HTMLButtonElement;
 
@@ -484,6 +484,7 @@ form.addEventListener("submit", async (event) => {
   if (!text) return;
   input.value = "";
   updateKeyHint();
+  fitInput();
   pinBottom();
   if (benchSend) {
     benchSend(text);
@@ -496,13 +497,15 @@ form.addEventListener("submit", async (event) => {
     uiEvent("send:error");
     input.value = text;
     updateKeyHint();
+    fitInput();
     input.placeholder = errorText(error);
     setTimeout(() => (input.placeholder = t("panel.placeholder")), 3000);
   }
 });
 
 // ---------- Key hint and IME ----------
-// Empty field: the hotkey that opens and closes. Once there is text: Return sends.
+// Empty field: the hotkey that opens and closes. Once there is text: Return sends,
+// Shift-Return adds a line.
 // While an IME is composing, Return confirms the conversion instead of sending, so the
 // hint keeps what it showed before composition and the form does not submit.
 
@@ -528,7 +531,30 @@ export function updateKeyHint() {
   hotkeyChip.setAttribute("aria-label", typing ? t("panel.sendHint") : t("panel.hotkeyHint", { key: hotkeyLabel }));
 }
 
-input.addEventListener("input", updateKeyHint);
+/**
+ * Grows the field with its lines up to the CSS max-height (then it scrolls inside),
+ * and moves the conversation's bottom edge up by the same amount.
+ */
+let inputGrow = 0;
+function fitInput() {
+  input.style.height = "auto";
+  input.style.height = `${input.scrollHeight}px`;
+  const grow = Math.round(input.offsetHeight - singleLineHeight());
+  if (grow === inputGrow) return;
+  inputGrow = grow;
+  island.style.setProperty("--composer-grow", `${grow}px`);
+  if (ui.following) pinBottom();
+}
+
+function singleLineHeight() {
+  const style = getComputedStyle(input);
+  return parseFloat(style.lineHeight) + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+}
+
+input.addEventListener("input", () => {
+  updateKeyHint();
+  fitInput();
+});
 input.addEventListener("compositionstart", () => (composing = true));
 input.addEventListener("compositionend", () => {
   composing = false;
@@ -537,8 +563,17 @@ input.addEventListener("compositionend", () => {
 
 input.addEventListener("keydown", (event) => {
   if (event.key === "Escape") close();
-  // WebKit reports the confirming Return as keyCode 229 (or isComposing): never a send.
-  if (event.key === "Enter" && (event.isComposing || event.keyCode === 229)) event.preventDefault();
+  if (event.key !== "Enter") return;
+  // WebKit reports the confirming Return as keyCode 229 (or isComposing), even after
+  // compositionend: it confirms the conversion, never sends and never adds a line.
+  if (event.isComposing || event.keyCode === 229) {
+    event.preventDefault();
+    return;
+  }
+  // Shift-Return keeps the textarea's own line break (and its undo).
+  if (event.shiftKey) return;
+  event.preventDefault();
+  form.requestSubmit();
 });
 
 // The avatar opens Muse itself (the official app, or the web); it does not open or close the panel.

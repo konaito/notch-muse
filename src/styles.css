@@ -283,7 +283,8 @@ body {
   top: var(--notch-h);
   left: 0;
   right: 0;
-  bottom: 76px;
+  /* --composer-grow: how far a multi-line input has pushed the composer up (main.ts). */
+  bottom: calc(76px + var(--composer-grow, 0px));
 }
 
 #island.peeking .body {
@@ -484,27 +485,45 @@ body {
   right: var(--space-4);
   bottom: var(--space-4);
   display: flex;
-  align-items: center;
+  /* With several lines, the key hint and the gear stay on the last line. */
+  align-items: flex-end;
   gap: var(--space-2);
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-bubble);
   background: var(--notch-raised);
 }
 
-.composer input {
+/* One line is as tall as the gear (28px); six lines at most, then it scrolls inside. */
+.composer textarea {
   flex: 1;
   min-width: 0;
+  box-sizing: border-box;
+  display: block;
+  height: 28px;
+  max-height: calc(6 * 20px + 8px);
+  margin: 0;
+  padding: 4px 0;
   border: 0;
   outline: 0;
+  resize: none;
+  overflow-y: auto;
   background: transparent;
   color: var(--notch-foreground);
   font: inherit;
+  line-height: 20px;
+  white-space: pre-wrap;
+  word-break: break-word;
   user-select: text;
   -webkit-user-select: text;
   cursor: text;
+  scrollbar-width: none;
 }
 
-.composer input::placeholder {
+.composer textarea::-webkit-scrollbar {
+  display: none;
+}
+
+.composer textarea::placeholder {
   color: var(--notch-muted-foreground);
 }
 
@@ -521,6 +540,8 @@ body {
   border: 1px solid var(--notch-faint);
   border-radius: var(--radius-md);
   padding: 0 var(--space-2);
+  /* Centred on the 28px last line, as it was when the row was centred. */
+  margin-bottom: calc((28px - 1lh - 2px) / 2);
 }
 
 /* ---------- Avatar opens Muse ---------- */

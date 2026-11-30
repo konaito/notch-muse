@@ -211,6 +211,40 @@ window.__runTests = async function () {
   field.dispatchEvent(new Event("input", { bubbles: true }));
   const hintCleared = !chip.classList.contains("typing");
   results.push({ name: "key hint switches to Return after typing, not while composing", ok: !emptyHint && !hintWhileComposing && hintAfterCommit && hintCleared && enter.defaultPrevented && sentDuringIme === 0 && Math.abs(widthAfter - widthBefore) < 0.5, detail: { emptyHint, hintWhileComposing, hintAfterCommit, hintCleared, prevented: enter.defaultPrevented, sentDuringIme, widthBefore, widthAfter, label: chip.getAttribute("aria-label") } });
+
+  // The confirming Return after compositionend (keyCode 229 only) neither sends nor adds a line, with or without Shift.
+  const late = [false, true].map((shiftKey) => {
+    const e = new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, isComposing: false, shiftKey, bubbles: true, cancelable: true });
+    field.dispatchEvent(e);
+    return e.defaultPrevented;
+  });
+  results.push({ name: "a late IME Return (229) never sends, with or without Shift", ok: late.every(Boolean) && calls("send_chat").length === sendsBefore, detail: { prevented: late, sent: calls("send_chat").length - sendsBefore } });
+
+  // The field grows with its lines, stops at six and scrolls inside; the conversation
+  // keeps its bottom in view; after sending it is one line again.
+  {
+    const oneLine = field.offsetHeight;
+    const bodyBottom = () => Math.round(document.querySelector(".body").getBoundingClientRect().bottom);
+    const composerTop = () => Math.round(document.querySelector(".composer").getBoundingClientRect().top);
+    const setText = (text) => { field.value = text; field.dispatchEvent(new Event("input", { bubbles: true })); };
+    setText("1\n2\n3");
+    await frame();
+    const three = field.offsetHeight;
+    const gapThree = gap();
+    setText(Array.from({ length: 12 }, (_, i) => `行 ${i + 1}`).join("\n"));
+    await frame();
+    const twelve = field.offsetHeight;
+    const scrollsInside = field.scrollHeight > field.clientHeight;
+    const gapTwelve = gap();
+    const clear = composerTop() - bodyBottom();
+    const before = calls("send_chat").length;
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await sleep(50);
+    await frame();
+    const sentText = calls("send_chat").slice(before).map((c) => c.args.text);
+    const after = field.offsetHeight;
+    results.push({ name: "multi-line input grows to six lines, then scrolls; back to one line after sending", ok: oneLine === 28 && three === 68 && twelve === 128 && scrollsInside && gapThree <= 2 && gapTwelve <= 2 && clear >= 0 && after === 28 && sentText.length === 1 && sentText[0].split("\n").length === 12 && gap() <= 2, detail: { oneLine, three, twelve, scrollsInside, gapThree, gapTwelve, clear, after, sentLines: sentText[0]?.split("\n").length } });
+  }
   return results;
 };
 
