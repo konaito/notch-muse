@@ -43,7 +43,6 @@ objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString", "NSL
 codegen-units = 1
 lto = true
 opt-level = 3
-panic = "abort"
 strip = true
 
 # Stripping proc-macro dylibs breaks dlopen on this toolchain
