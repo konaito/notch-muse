@@ -287,3 +287,26 @@ def test_chat_log_counts_event_origins_without_content():
     assert chat.link_stats()['event_shapes']['approvals.snapshot no_context'] == {'by_id': {'<key>': {'state': 'str[1]'}}}
     assert 'secret' not in json.dumps(stats)
     assert 'phone-9' not in json.dumps(chat.snapshot())
+
+
+def test_chat_log_keeps_reactions_by_message_id_on_the_guarded_route_only():
+    chat = ChatLog(device_id='node-1')
+    # Payload shape seen on /chat/subscribe on 2026-12-01 (reactions.updated).
+    chat.apply('reactions.updated', {'message_id': 'd262eda8-3d57-4d7b-a177-c5daec1f4632', 'session_id': 's',
+                                     'is_thread': False, 'reactions': [{'emoji': '👍'}]})
+    chat.apply('reactions.updated', {'message_id': 'm2', 'reactions': [{'emoji': '🎉'}, {'emoji': 7}, 'x', {'emoji': 'y' * 100}]})
+    chat.apply('reactions.updated', {'reactions': [{'emoji': '👀'}]})
+    chat.apply('reactions.updated', {'message_id': 'm3', 'reactions': 'not a list'})
+    reactions = chat.snapshot()['reactions']
+    assert {k: v['emoji'] for k, v in reactions.items()} == {'d262eda8-3d57-4d7b-a177-c5daec1f4632': ['👍'], 'm2': ['🎉']}
+    assert all(isinstance(v['at'], int) for v in reactions.values())
+    assert chat.snapshot()['messages'] == [], 'a reaction is not a message'
+    # An empty list is kept: it says the reactions were removed.
+    chat.apply('reactions.updated', {'message_id': 'm2', 'reactions': []})
+    assert chat.snapshot()['reactions']['m2']['emoji'] == []
+    stats = json.dumps(chat.link_stats())
+    assert 'd262eda8' not in stats and '👍' not in stats
+    for i in range(300):
+        chat.apply('reactions.updated', {'message_id': f'n{i}', 'reactions': [{'emoji': '👍'}]})
+    reactions = chat.snapshot()['reactions']
+    assert len(reactions) == 200 and 'n299' in reactions and 'd262eda8-3d57-4d7b-a177-c5daec1f4632' not in reactions
