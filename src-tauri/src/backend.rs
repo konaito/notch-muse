@@ -103,9 +103,47 @@ const MAX_EMOJI_BYTES: usize = 32;
 struct HistoryFile {
     version: u32,
     messages: Vec<Message>,
-    /// Reactions from the gadget's stream (the official app's cache is re-read instead).
+    /// Reactions from the gadget's stream.
     #[serde(default)]
     reactions: Reactions,
+    /// Reactions read from the official app's cache. Saved because the cache
+    /// only holds a recent window of the conversation.
+    #[serde(default)]
+    endo_reactions: Reactions,
+}
+
+/// The saved history and reactions in `data_dir`; empty when missing or unreadable.
+fn load_saved(data_dir: &Path) -> HistoryFile {
+    fs::read(data_dir.join("history.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<HistoryFile>(&b).ok())
+        .unwrap_or_default()
+}
+
+/// Sets the reactions of the cache's window (`endo::Transcript::reactions`),
+/// observed at `at`. Ids outside the window keep what was read before.
+/// Returns true if anything changed.
+pub fn merge_endo_reactions(map: &mut Reactions, window: HashMap<String, Vec<String>>, at: u64) -> bool {
+    let mut changed = false;
+    for (id, emoji) in window {
+        if map.get(&id).is_some_and(|r| r.emoji == emoji) {
+            continue;
+        }
+        map.insert(id, Reaction { emoji, at });
+        changed = true;
+    }
+    drop_oldest(map);
+    changed
+}
+
+fn drop_oldest(map: &mut Reactions) {
+    if map.len() > MAX_REACTIONS {
+        let mut by_age: Vec<(u64, String)> = map.iter().map(|(k, r)| (r.at, k.clone())).collect();
+        by_age.sort();
+        for (_, k) in by_age.into_iter().take(map.len() - MAX_REACTIONS) {
+            map.remove(&k);
+        }
+    }
 }
 
 /// Emoji that look like emoji: short non-blank strings, at most a handful.
@@ -136,13 +174,7 @@ pub fn merge_stream_reactions(map: &mut Reactions, incoming: &Value) -> bool {
         map.insert(id.clone(), Reaction { emoji: clean_emoji(list), at });
         changed = true;
     }
-    if map.len() > MAX_REACTIONS {
-        let mut by_age: Vec<(u64, String)> = map.iter().map(|(k, r)| (r.at, k.clone())).collect();
-        by_age.sort();
-        for (_, k) in by_age.into_iter().take(map.len() - MAX_REACTIONS) {
-            map.remove(&k);
-        }
-    }
+    drop_oldest(map);
     changed
 }
 
@@ -335,7 +367,7 @@ struct Inner {
     history: Vec<Message>,
     index: HashMap<String, usize>,
     history_dirty: bool,
-    /// Reactions read from the official app's cache (re-read, not saved).
+    /// Reactions read from the official app's cache (saved with the history).
     endo_reactions: Reactions,
     /// Reactions from the gadget's `reactions.updated` events (saved with the history).
     stream_reactions: Reactions,
@@ -375,11 +407,8 @@ impl Backend {
     pub fn new(gadget: GadgetConfig, data_dir: PathBuf, dev_send: Option<String>) -> Arc<Self> {
         let _ = fs::create_dir_all(&data_dir);
         let _ = fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o700));
-        let saved = fs::read(data_dir.join("history.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<HistoryFile>(&b).ok())
-            .unwrap_or_default();
-        let (mut history, stream_reactions) = (saved.messages, saved.reactions);
+        let saved = load_saved(&data_dir);
+        let (mut history, stream_reactions, endo_reactions) = (saved.messages, saved.reactions, saved.endo_reactions);
         settle_loaded(&mut history);
         let mut index = HashMap::new();
         rebuild_index(&history, &mut index);
@@ -407,7 +436,7 @@ impl Backend {
                 history,
                 index,
                 history_dirty: false,
-                endo_reactions: Reactions::new(),
+                endo_reactions,
                 stream_reactions,
                 image_revision: 0,
                 image,
@@ -730,8 +759,8 @@ impl Backend {
                     inner.history_dirty = true;
                 }
                 let at = transcript.cached_at.unwrap_or_else(now_ms);
-                for (id, emoji) in transcript.reactions {
-                    inner.endo_reactions.insert(id, Reaction { emoji, at });
+                if merge_endo_reactions(&mut inner.endo_reactions, transcript.reactions, at) {
+                    inner.history_dirty = true;
                 }
             }
         }
@@ -928,6 +957,7 @@ impl Backend {
                 version: 1,
                 messages: inner.history.clone(),
                 reactions: inner.stream_reactions.clone(),
+                endo_reactions: inner.endo_reactions.clone(),
             })
         };
         if let Ok(body) = body {
@@ -1248,6 +1278,36 @@ mod tests {
         }
         assert_eq!(map.len(), MAX_REACTIONS);
         assert!(!map.contains_key("m1"), "oldest entries go first");
+    }
+
+    /// The cache only holds a recent window; reactions read from it earlier must
+    /// survive a restart after their message has left that window.
+    #[test]
+    fn cache_reactions_are_saved_and_kept_outside_the_window() {
+        let dir = std::env::temp_dir().join(format!("notchmuse-reactions-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let old = Reaction { emoji: vec!["🎉".into()], at: 1 };
+        let saved = HistoryFile {
+            version: 1,
+            messages: vec![],
+            reactions: Reactions::new(),
+            endo_reactions: [("left-the-window".to_string(), old.clone())].into(),
+        };
+        fs::write(dir.join("history.json"), serde_json::to_vec(&saved).unwrap()).unwrap();
+        let mut loaded = load_saved(&dir);
+        assert_eq!(loaded.endo_reactions.get("left-the-window"), Some(&old));
+
+        let window: HashMap<String, Vec<String>> = [("a".to_string(), vec!["👍".to_string()]), ("b".to_string(), vec![])].into();
+        assert!(merge_endo_reactions(&mut loaded.endo_reactions, window.clone(), 5));
+        assert!(!merge_endo_reactions(&mut loaded.endo_reactions, window, 5), "same window again changes nothing");
+        assert_eq!(loaded.endo_reactions.get("left-the-window"), Some(&old), "not in the window: kept");
+        assert_eq!(loaded.endo_reactions["a"].emoji, vec!["👍"]);
+        assert!(loaded.endo_reactions["b"].emoji.is_empty());
+        // A file from before this field existed still loads.
+        fs::write(dir.join("history.json"), r#"{"version":1,"messages":[]}"#).unwrap();
+        assert!(load_saved(&dir).endo_reactions.is_empty());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

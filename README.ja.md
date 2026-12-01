@@ -114,7 +114,7 @@ Muse Gadget SDK のトークンには、[Gadget SDK Terms](https://gadgets.muse.
 | ファイル | 使い方 |
 | --- | --- |
 | `avatar-image.json` | Muse のアバター画像。ノッチの左の絵にします |
-| `chat-main-transcript.json` | 公式アプリのメインの会話の直近の記録。この Mac の会話と時刻順に並べ、同じ返事は messageId で重ねます |
+| `chat-main-transcript.json` | 公式アプリのメインの会話の直近の記録。この Mac の会話と時刻順に並べ、同じ返事は messageId で重ねます。`reactions` にある Muse の絵文字リアクションを、そのメッセージの下に出します |
 | `avatar-manifest.json` | 状態ごとの動画の名前 |
 
 状態の動画には `/Applications/Muse.app/Contents/Resources` の `Hatch*.mp4` を使います。オフで起動したときは、アプリの画面からこの動画を開けません。起動中にオフにしたときは動画を出すのをやめ、次に起動したときから開けなくなります。
