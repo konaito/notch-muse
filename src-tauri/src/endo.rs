@@ -14,11 +14,14 @@
 //! - `chat-main-transcript.json`: `messageIds` + `messagesById` with
 //!   `role` / `content` / `createdAt` (ISO 8601). A recent window of the
 //!   server-side transcript (`hasMore`), rewritten by the official app.
+//!   The top-level `reactions` maps a messageId to Muse's emoji on it
+//!   (`{"d262eda8-...": ["👍"]}`, seen 2026-12-01); messages without
+//!   reactions have no key. `cachedAtMs` is when the app wrote the file.
 
 use base64::Engine;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -241,6 +244,17 @@ fn bundled_videos_in(dir: &Path) -> Vec<(String, PathBuf)> {
 
 // ---------------------------------------------------------------- transcript
 
+/// The transcript window: messages, reactions and when the file was written.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Transcript {
+    pub messages: Vec<EndoMessage>,
+    /// Emoji for every message id in `messageIds` (empty when it has none).
+    /// Ids outside the window are absent: their reactions are unknown, not removed.
+    pub reactions: HashMap<String, Vec<String>>,
+    /// `cachedAtMs`, when present.
+    pub cached_at: Option<u64>,
+}
+
 /// The official app's main conversation, oldest first.
 ///
 /// Returns an empty `Vec` when the file is missing or cannot be parsed. The
@@ -250,13 +264,13 @@ fn bundled_videos_in(dir: &Path) -> Vec<(String, PathBuf)> {
 ///
 /// Messages whose content has no text (for example, assistant messages that
 /// only carry a widget) and messages with other roles are skipped.
-pub fn transcript() -> Vec<EndoMessage> {
+pub fn transcript() -> Transcript {
     let Some(dir) = durable_dir() else {
-        return Vec::new();
+        return Transcript::default();
     };
     let path = dir.join(TRANSCRIPT);
     if !path.exists() {
-        return Vec::new();
+        return Transcript::default();
     }
     match parse_transcript_file(&path) {
         Some(v) => v,
@@ -267,8 +281,36 @@ pub fn transcript() -> Vec<EndoMessage> {
     }
 }
 
-fn parse_transcript_file(path: &Path) -> Option<Vec<EndoMessage>> {
-    read_json(path).map(|v| parse_transcript(&v))
+fn parse_transcript_file(path: &Path) -> Option<Transcript> {
+    read_json(path).map(|v| Transcript {
+        messages: parse_transcript(&v),
+        reactions: parse_reactions(&v),
+        cached_at: v.get("cachedAtMs").and_then(parse_time_ms),
+    })
+}
+
+/// `reactions` for every id in `messageIds`; a missing key means no reactions.
+/// An unexpected `reactions` shape yields nothing at all rather than "none".
+fn parse_reactions(root: &Value) -> HashMap<String, Vec<String>> {
+    let Some(ids) = root.get("messageIds").and_then(Value::as_array) else {
+        return HashMap::new();
+    };
+    let map = match root.get("reactions") {
+        Some(Value::Object(o)) => o,
+        None | Some(Value::Null) => &serde_json::Map::new(),
+        Some(_) => return HashMap::new(),
+    };
+    ids.iter()
+        .filter_map(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(|id| {
+            let emoji = match map.get(id) {
+                Some(Value::Array(list)) => crate::backend::clean_emoji(list),
+                _ => Vec::new(),
+            };
+            (id.to_string(), emoji)
+        })
+        .collect()
 }
 
 fn parse_transcript(root: &Value) -> Vec<EndoMessage> {
@@ -663,6 +705,34 @@ mod tests {
         write(&d, TRANSCRIPT, "{\"messagesById\": {");
         assert!(parse_transcript_file(&d.join(TRANSCRIPT)).is_none(), "half-written file");
         assert!(parse_transcript_file(&d.join("missing.json")).is_none());
+    }
+
+    #[test]
+    fn transcript_file_reads_reactions_for_the_window() {
+        let d = tmpdir("reactions");
+        write(
+            &d,
+            TRANSCRIPT,
+            &json!({
+                "cachedAtMs": 1796115434664u64,
+                "messageIds": ["a", "b", "c"],
+                "messagesById": {"a": {"role": "user", "content": "いいね", "createdAt": "2026-12-01T08:57:08.003Z"}},
+                "reactions": {"a": ["👍"], "c": ["🎉", 3, ""], "outside": ["👀"]}
+            })
+            .to_string(),
+        );
+        let t = parse_transcript_file(&d.join(TRANSCRIPT)).unwrap();
+        assert_eq!(t.cached_at, Some(1796115434664));
+        assert_eq!(t.messages.len(), 1);
+        let mut got: Vec<_> = t.reactions.into_iter().collect();
+        got.sort();
+        assert_eq!(
+            got,
+            vec![("a".into(), vec!["👍".to_string()]), ("b".into(), vec![]), ("c".into(), vec!["🎉".to_string()])],
+            "ids in the window only; b has none"
+        );
+        assert!(parse_reactions(&json!({"messageIds": ["a"], "reactions": [1]})).is_empty(), "odd shape: unknown, not none");
+        assert_eq!(parse_reactions(&json!({"messageIds": ["a"]})).get("a"), Some(&vec![]), "no reactions key at all");
     }
 
     #[test]

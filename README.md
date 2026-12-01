@@ -115,7 +115,7 @@ Only when turned on, NotchMuse reads these files (`src-tauri/src/endo.rs`): read
 | File | Use |
 | --- | --- |
 | `avatar-image.json` | Muse's avatar, shown left of the notch |
-| `chat-main-transcript.json` | Recent messages of the official app's main conversation, merged with this Mac's in time order (same replies matched by messageId) |
+| `chat-main-transcript.json` | Recent messages of the official app's main conversation, merged with this Mac's in time order (same replies matched by messageId); Muse's emoji reactions in `reactions` are shown under their messages |
 | `avatar-manifest.json` | State video names |
 
 State videos come from `Hatch*.mp4` in `/Applications/Muse.app/Contents/Resources`. After a launch with the setting off, the page cannot open these videos. Turning it off while running stops showing them, and they become unopenable from the next launch.

@@ -11,7 +11,7 @@
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -76,12 +76,118 @@ pub struct Message {
     /// from the official app's transcript is one message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_id: Option<String>,
+    /// Muse's emoji reactions to this message. Never stored in the history:
+    /// [`conversation`] fills it from the reaction maps on the way out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<String>,
 }
+
+/// The emoji on one message and when that set was observed (Unix ms).
+/// An empty `emoji` means "no reactions" and still counts as an observation,
+/// so a removal seen later wins over an older set.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct Reaction {
+    pub emoji: Vec<String>,
+    pub at: u64,
+}
+
+/// Reactions by Muse's message id.
+pub type Reactions = HashMap<String, Reaction>;
+
+/// Stream reactions kept across launches; the oldest are dropped beyond this.
+pub const MAX_REACTIONS: usize = 500;
+const MAX_EMOJI_PER_MESSAGE: usize = 20;
+const MAX_EMOJI_BYTES: usize = 32;
 
 #[derive(Serialize, Deserialize, Default)]
 struct HistoryFile {
     version: u32,
     messages: Vec<Message>,
+    /// Reactions from the gadget's stream.
+    #[serde(default)]
+    reactions: Reactions,
+    /// Reactions read from the official app's cache. Saved because the cache
+    /// only holds a recent window of the conversation.
+    #[serde(default)]
+    endo_reactions: Reactions,
+}
+
+/// The saved history and reactions in `data_dir`; empty when missing or unreadable.
+fn load_saved(data_dir: &Path) -> HistoryFile {
+    fs::read(data_dir.join("history.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<HistoryFile>(&b).ok())
+        .unwrap_or_default()
+}
+
+/// Sets the reactions of the cache's window (`endo::Transcript::reactions`),
+/// observed at `at`. Ids outside the window keep what was read before.
+/// Returns true if anything changed.
+pub fn merge_endo_reactions(map: &mut Reactions, window: HashMap<String, Vec<String>>, at: u64) -> bool {
+    let mut changed = false;
+    for (id, emoji) in window {
+        if map.get(&id).is_some_and(|r| r.emoji == emoji) {
+            continue;
+        }
+        map.insert(id, Reaction { emoji, at });
+        changed = true;
+    }
+    drop_oldest(map);
+    changed
+}
+
+fn drop_oldest(map: &mut Reactions) {
+    if map.len() > MAX_REACTIONS {
+        let mut by_age: Vec<(u64, String)> = map.iter().map(|(k, r)| (r.at, k.clone())).collect();
+        by_age.sort();
+        for (_, k) in by_age.into_iter().take(map.len() - MAX_REACTIONS) {
+            map.remove(&k);
+        }
+    }
+}
+
+/// Emoji that look like emoji: short non-blank strings, at most a handful.
+pub fn clean_emoji<'a>(items: impl IntoIterator<Item = &'a Value>) -> Vec<String> {
+    items
+        .into_iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|e| !e.is_empty() && e.len() <= MAX_EMOJI_BYTES)
+        .take(MAX_EMOJI_PER_MESSAGE)
+        .map(str::to_string)
+        .collect()
+}
+
+/// Folds the gadget's `/chat` `reactions` object (`{ message id: { emoji, at } }`)
+/// into `map`. An entry replaces the stored one only when it is newer, so a
+/// restarted gadget cannot undo what was seen before. Returns true if anything changed.
+pub fn merge_stream_reactions(map: &mut Reactions, incoming: &Value) -> bool {
+    let Some(obj) = incoming.as_object() else { return false };
+    let mut changed = false;
+    for (id, raw) in obj {
+        let (Some(list), Some(at)) = (raw.get("emoji").and_then(Value::as_array), raw.get("at").and_then(Value::as_u64)) else {
+            continue;
+        };
+        if id.is_empty() || id.len() > 128 || map.get(id).is_some_and(|r| r.at >= at) {
+            continue;
+        }
+        map.insert(id.clone(), Reaction { emoji: clean_emoji(list), at });
+        changed = true;
+    }
+    drop_oldest(map);
+    changed
+}
+
+/// One map from the official app's cache and the gadget's stream: per message,
+/// the more recently observed set wins (the stream on a tie).
+pub fn resolve_reactions(endo: &Reactions, stream: &Reactions) -> Reactions {
+    let mut out = endo.clone();
+    for (id, r) in stream {
+        if out.get(id).is_none_or(|e| r.at >= e.at) {
+            out.insert(id.clone(), r.clone());
+        }
+    }
+    out
 }
 
 /// Parses `Preview: http://127.0.0.1:<port>/#k=<token>` from the gadget's stdout.
@@ -114,6 +220,7 @@ pub fn merge_messages(history: &mut Vec<Message>, index: &mut HashMap<String, us
             mine: raw.get("mine").and_then(Value::as_bool),
             channel: raw.get("channel").and_then(Value::as_str).map(str::to_string),
             server_id: raw.get("server_id").and_then(Value::as_str).map(str::to_string),
+            reactions: Vec::new(),
         };
         match index.get(&message.key) {
             Some(&i) => {
@@ -162,6 +269,7 @@ pub fn merge_endo(history: &mut Vec<Message>, index: &mut HashMap<String, usize>
             channel: Some("muse_app".into()),
             // In the transcript, `id` is the messageId (checked: equal for every message).
             server_id: Some(m.id.clone()),
+            reactions: Vec::new(),
         };
         match index.get(&message.key) {
             Some(&i) if history[i] == message => {}
@@ -182,25 +290,46 @@ pub fn merge_endo(history: &mut Vec<Message>, index: &mut HashMap<String, usize>
 /// The last `limit` messages in time order, without transcript copies of turns
 /// that NotchMuse itself already has: same messageId, or (for turns typed here,
 /// whose server id the gadget never learns) same role and text close in time.
-pub fn conversation(history: &[Message], limit: usize) -> Vec<Message> {
+///
+/// Each message carries its reactions from `reactions`. A turn typed here has no
+/// server id of its own, so it uses the id of the transcript copy it replaced
+/// (the copy nearest in time, when several have the same text).
+pub fn conversation(history: &[Message], reactions: &Reactions, limit: usize) -> Vec<Message> {
     let norm = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
-    let local: Vec<&Message> = history.iter().filter(|m| !m.key.starts_with(ENDO_PREFIX)).collect();
-    let ids: std::collections::HashSet<&str> = local.iter().filter_map(|m| m.server_id.as_deref()).collect();
-    let texts: Vec<(&str, String, u64)> = local.iter().map(|m| (m.role.as_str(), norm(&m.text), m.at)).collect();
-    let mut out: Vec<Message> = history
-        .iter()
-        .filter(|m| {
-            if !m.key.starts_with(ENDO_PREFIX) {
-                return true;
-            }
+    let local: Vec<(&Message, String)> =
+        history.iter().filter(|m| !m.key.starts_with(ENDO_PREFIX)).map(|m| (m, norm(&m.text))).collect();
+    let ids: HashSet<&str> = local.iter().filter_map(|(m, _)| m.server_id.as_deref()).collect();
+    // Local key -> (time distance, server id of the transcript copy it replaced).
+    let mut alias: HashMap<&str, (u64, &str)> = HashMap::new();
+    let mut out: Vec<Message> = Vec::new();
+    for m in history {
+        if m.key.starts_with(ENDO_PREFIX) {
             if m.server_id.as_deref().is_some_and(|id| ids.contains(id)) {
-                return false;
+                continue;
             }
             let text = norm(&m.text);
-            !texts.iter().any(|(role, t, at)| *role == m.role && *t == text && at.abs_diff(m.at) <= SAME_TURN_WINDOW_MS)
-        })
-        .cloned()
-        .collect();
+            let twin = local
+                .iter()
+                .filter(|(l, t)| l.role == m.role && *t == text && l.at.abs_diff(m.at) <= SAME_TURN_WINDOW_MS)
+                .min_by_key(|(l, _)| l.at.abs_diff(m.at));
+            if let Some((l, _)) = twin {
+                if let (None, Some(id)) = (&l.server_id, m.server_id.as_deref()) {
+                    let d = l.at.abs_diff(m.at);
+                    if alias.get(l.key.as_str()).is_none_or(|(best, _)| d < *best) {
+                        alias.insert(l.key.as_str(), (d, id));
+                    }
+                }
+                continue;
+            }
+        }
+        out.push(m.clone());
+    }
+    for m in &mut out {
+        let id = m.server_id.as_deref().or_else(|| alias.get(m.key.as_str()).map(|(_, id)| *id));
+        if let Some(r) = id.and_then(|id| reactions.get(id)) {
+            m.reactions = r.emoji.clone();
+        }
+    }
     out.sort_by_key(|m| m.at);
     let start = out.len().saturating_sub(limit);
     out.split_off(start)
@@ -238,6 +367,10 @@ struct Inner {
     history: Vec<Message>,
     index: HashMap<String, usize>,
     history_dirty: bool,
+    /// Reactions read from the official app's cache (saved with the history).
+    endo_reactions: Reactions,
+    /// Reactions from the gadget's `reactions.updated` events (saved with the history).
+    stream_reactions: Reactions,
     image_revision: i64,
     image: Option<String>,
     dev_send: Option<String>,
@@ -274,11 +407,8 @@ impl Backend {
     pub fn new(gadget: GadgetConfig, data_dir: PathBuf, dev_send: Option<String>) -> Arc<Self> {
         let _ = fs::create_dir_all(&data_dir);
         let _ = fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o700));
-        let mut history = fs::read(data_dir.join("history.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<HistoryFile>(&b).ok())
-            .map(|h| h.messages)
-            .unwrap_or_default();
+        let saved = load_saved(&data_dir);
+        let (mut history, stream_reactions, endo_reactions) = (saved.messages, saved.reactions, saved.endo_reactions);
         settle_loaded(&mut history);
         let mut index = HashMap::new();
         rebuild_index(&history, &mut index);
@@ -306,6 +436,8 @@ impl Backend {
                 history,
                 index,
                 history_dirty: false,
+                endo_reactions,
+                stream_reactions,
                 image_revision: 0,
                 image,
                 dev_send,
@@ -566,6 +698,7 @@ impl Backend {
             if !settings.official_app_data {
                 inner.endo_avatar = None;
                 inner.endo_videos.clear();
+                inner.endo_reactions.clear();
             }
             inner.settings = settings.clone();
         }
@@ -618,11 +751,15 @@ impl Backend {
             inner.endo_videos = videos;
         }
         if self.endo_transcript_dirty.swap(false, Ordering::SeqCst) {
-            let messages = crate::endo::transcript();
-            if !messages.is_empty() {
+            let transcript = crate::endo::transcript();
+            if !transcript.messages.is_empty() {
                 let mut inner = self.inner.lock().unwrap();
                 let Inner { history, index, .. } = &mut *inner;
-                if merge_endo(history, index, &messages) {
+                if merge_endo(history, index, &transcript.messages) {
+                    inner.history_dirty = true;
+                }
+                let at = transcript.cached_at.unwrap_or_else(now_ms);
+                if merge_endo_reactions(&mut inner.endo_reactions, transcript.reactions, at) {
                     inner.history_dirty = true;
                 }
             }
@@ -721,6 +858,11 @@ impl Backend {
                         inner.history_dirty = true;
                     }
                 }
+                if let Some(r) = c.get("reactions") {
+                    if merge_stream_reactions(&mut inner.stream_reactions, r) {
+                        inner.history_dirty = true;
+                    }
+                }
             }
             if let Some(bytes) = image {
                 inner.image_revision = revision;
@@ -767,7 +909,8 @@ impl Backend {
 
     pub fn snapshot(&self) -> Value {
         let inner = self.inner.lock().unwrap();
-        let messages = conversation(&inner.history, 300);
+        let reactions = resolve_reactions(&inner.endo_reactions, &inner.stream_reactions);
+        let messages = conversation(&inner.history, &reactions, 300);
         let videos: serde_json::Map<String, Value> =
             inner.endo_videos.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
         let setup = &inner.setup;
@@ -810,7 +953,12 @@ impl Backend {
                 return;
             }
             inner.history_dirty = false;
-            serde_json::to_vec(&HistoryFile { version: 1, messages: inner.history.clone() })
+            serde_json::to_vec(&HistoryFile {
+                version: 1,
+                messages: inner.history.clone(),
+                reactions: inner.stream_reactions.clone(),
+                endo_reactions: inner.endo_reactions.clone(),
+            })
         };
         if let Ok(body) = body {
             let path = self.data_dir.join("history.json");
@@ -1049,17 +1197,124 @@ mod tests {
         ];
         assert!(merge_endo(&mut history, &mut index, &transcript));
         assert!(!merge_endo(&mut history, &mut index, &transcript));
-        let shown: Vec<_> = conversation(&history, 10).into_iter().map(|m| m.key).collect();
+        let shown: Vec<_> = conversation(&history, &Reactions::new(), 10).into_iter().map(|m| m.key).collect();
         // b and c are the same turns as 7:1 and 7:2; d is far apart in time, so it stays.
         assert_eq!(shown, vec!["endo:a", "7:1", "7:2", "7:3", "endo:d"]);
-        assert_eq!(conversation(&history, 2).len(), 2);
+        assert_eq!(conversation(&history, &Reactions::new(), 2).len(), 2);
+    }
+
+    /// The shape seen on 2026-12-01: "いいね" typed in NotchMuse has no server id;
+    /// the official app's copy of the same turn carries the id Muse reacted to.
+    #[test]
+    fn reactions_reach_the_shown_copy_of_a_turn_typed_here() {
+        let mut history = Vec::new();
+        let mut index = HashMap::new();
+        let local = vec![
+            json!({"id": 9, "role": "you", "text": "いいね", "status": "sent", "at": 1_796_115_428_541u64}),
+            json!({"id": 10, "role": "muse", "text": "streamed", "status": "done", "at": 1_796_115_500_000u64, "server_id": "assistant-msg-x"}),
+        ];
+        merge_messages(&mut history, &mut index, 7, &local);
+        let endo = |id: &str, role: &str, text: &str, at: u64| crate::endo::EndoMessage { id: id.into(), role: role.into(), text: text.into(), at };
+        merge_endo(&mut history, &mut index, &[
+            endo("e7099263", "you", "もう送ったよ", 1_796_030_030_122),
+            endo("older-same-text", "you", "いいね", 1_796_115_000_000),
+            endo("d262eda8", "you", "いいね", 1_796_115_428_003),
+        ]);
+        let reaction = |emoji: &[&str]| Reaction { emoji: emoji.iter().map(|e| e.to_string()).collect(), at: 1 };
+        let reactions: Reactions = [
+            ("d262eda8".to_string(), reaction(&["👍"])),
+            ("e7099263".to_string(), reaction(&["🎉"])),
+            ("assistant-msg-x".to_string(), reaction(&["❤️", "😂"])),
+            ("older-same-text".to_string(), reaction(&["👀"])),
+        ]
+        .into();
+        let shown: Vec<_> = conversation(&history, &reactions, 10)
+            .into_iter()
+            .map(|m| (m.key, m.reactions.join("")))
+            .collect();
+        assert_eq!(
+            shown,
+            vec![
+                ("endo:e7099263".to_string(), "🎉".to_string()),
+                // Both copies of "いいね" are hidden behind 7:9 (existing rule); the
+                // nearer one in time, d262eda8, gives 7:9 its reactions, not 👀.
+                ("7:9".to_string(), "👍".to_string()),
+                ("7:10".to_string(), "❤️😂".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn newer_reaction_source_wins_and_empty_means_removed() {
+        let r = |emoji: &[&str], at: u64| Reaction { emoji: emoji.iter().map(|e| e.to_string()).collect(), at };
+        let endo: Reactions = [("a".to_string(), r(&["👍"], 100)), ("b".to_string(), r(&["🎉"], 300)), ("c".to_string(), r(&[], 100))].into();
+        let stream: Reactions = [("a".to_string(), r(&[], 200)), ("b".to_string(), r(&["😂"], 200)), ("d".to_string(), r(&["👀"], 50))].into();
+        let got = resolve_reactions(&endo, &stream);
+        assert_eq!(got.get("a").map(|x| x.emoji.clone()), Some(vec![]), "removed on the stream after the cache");
+        assert_eq!(got.get("b").map(|x| x.emoji.clone()), Some(vec!["🎉".to_string()]), "cache is newer");
+        assert_eq!(got.get("d").map(|x| x.emoji.clone()), Some(vec!["👀".to_string()]));
+    }
+
+    #[test]
+    fn stream_reactions_upsert_only_newer_entries_and_stay_bounded() {
+        let mut map = Reactions::new();
+        let snap = json!({
+            "m1": {"emoji": ["👍"], "at": 10},
+            "m2": {"emoji": ["x".repeat(100), 5, "🎉"], "at": 20},
+            "bad": {"emoji": "👍", "at": 1},
+            "m3": {"emoji": ["👀"]}
+        });
+        assert!(merge_stream_reactions(&mut map, &snap));
+        assert!(!merge_stream_reactions(&mut map, &snap), "same snapshot again changes nothing");
+        assert_eq!(map["m1"].emoji, vec!["👍"]);
+        assert_eq!(map["m2"].emoji, vec!["🎉"], "over-long and non-string entries dropped");
+        assert!(!map.contains_key("bad") && !map.contains_key("m3"));
+        // An older snapshot after a gadget restart does not undo a newer value.
+        assert!(!merge_stream_reactions(&mut map, &json!({"m1": {"emoji": [], "at": 5}})));
+        assert!(merge_stream_reactions(&mut map, &json!({"m1": {"emoji": [], "at": 30}})));
+        assert!(map["m1"].emoji.is_empty());
+        for i in 0..(MAX_REACTIONS + 10) {
+            merge_stream_reactions(&mut map, &json!({ format!("n{i}"): {"emoji": ["👍"], "at": 100 + i} }));
+        }
+        assert_eq!(map.len(), MAX_REACTIONS);
+        assert!(!map.contains_key("m1"), "oldest entries go first");
+    }
+
+    /// The cache only holds a recent window; reactions read from it earlier must
+    /// survive a restart after their message has left that window.
+    #[test]
+    fn cache_reactions_are_saved_and_kept_outside_the_window() {
+        let dir = std::env::temp_dir().join(format!("notchmuse-reactions-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let old = Reaction { emoji: vec!["🎉".into()], at: 1 };
+        let saved = HistoryFile {
+            version: 1,
+            messages: vec![],
+            reactions: Reactions::new(),
+            endo_reactions: [("left-the-window".to_string(), old.clone())].into(),
+        };
+        fs::write(dir.join("history.json"), serde_json::to_vec(&saved).unwrap()).unwrap();
+        let mut loaded = load_saved(&dir);
+        assert_eq!(loaded.endo_reactions.get("left-the-window"), Some(&old));
+
+        let window: HashMap<String, Vec<String>> = [("a".to_string(), vec!["👍".to_string()]), ("b".to_string(), vec![])].into();
+        assert!(merge_endo_reactions(&mut loaded.endo_reactions, window.clone(), 5));
+        assert!(!merge_endo_reactions(&mut loaded.endo_reactions, window, 5), "same window again changes nothing");
+        assert_eq!(loaded.endo_reactions.get("left-the-window"), Some(&old), "not in the window: kept");
+        assert_eq!(loaded.endo_reactions["a"].emoji, vec!["👍"]);
+        assert!(loaded.endo_reactions["b"].emoji.is_empty());
+        // A file from before this field existed still loads.
+        fs::write(dir.join("history.json"), r#"{"version":1,"messages":[]}"#).unwrap();
+        assert!(load_saved(&dir).endo_reactions.is_empty());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn loaded_history_settles_unfinished_messages() {
         let mut history = vec![
-            Message { key: "1:1".into(), role: "muse".into(), text: "x".into(), status: "streaming".into(), at: 0, mine: None, channel: None, server_id: None },
-            Message { key: "1:2".into(), role: "you".into(), text: "y".into(), status: "sending".into(), at: 0, mine: None, channel: None, server_id: None },
+            Message { key: "1:1".into(), role: "muse".into(), text: "x".into(), status: "streaming".into(), at: 0, mine: None, channel: None, server_id: None, reactions: vec![] },
+            Message { key: "1:2".into(), role: "you".into(), text: "y".into(), status: "sending".into(), at: 0, mine: None, channel: None, server_id: None, reactions: vec![] },
         ];
         settle_loaded(&mut history);
         assert_eq!(history[0].status, "done");

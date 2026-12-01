@@ -356,6 +356,22 @@ body {
   word-break: break-word;
 }
 
+/* Muse's emoji reactions, under the message they are on. */
+.msg .reactions {
+  display: flex;
+  justify-content: flex-start;
+  gap: var(--space-1);
+  margin-top: var(--space-1);
+  font-size: var(--text-base);
+  line-height: 1;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.msg.you .reactions {
+  justify-content: flex-end;
+}
+
 /* Markdown inside Muse's replies. */
 .md > :first-child,
 .md > div > :first-child {

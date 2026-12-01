@@ -14,6 +14,8 @@ from . import link
 
 MAX_MESSAGES = 200
 MAX_TEXT = 2000
+MAX_EMOJI = 20
+MAX_EMOJI_CHARS = 16
 HEALTHY_STREAM_S = 30
 RESUBSCRIBE_MAX_S = 60
 
@@ -66,6 +68,21 @@ class ChatLog:
                       'event_kinds': {}, 'event_shapes': {}, 'channels': {},
                       'messages_by_origin': {'this_mac': 0, 'other_device': 0, 'other_context': 0, 'no_context': 0}}
         self._origin = {}
+        # Muse's emoji reactions by message id, from reactions.updated (full set
+        # per message; an empty list means they were removed). Token-guarded /chat only.
+        self._reactions = {}
+
+    def _reaction(self, payload):
+        message_id = _text(payload.get('message_id'))
+        items = payload.get('reactions')
+        if message_id is None or len(message_id) > 128 or not isinstance(items, list):
+            return
+        emoji = [item['emoji'] for item in items
+                 if isinstance(item, dict) and _text(item.get('emoji')) and len(item['emoji']) <= MAX_EMOJI_CHARS]
+        self._reactions.pop(message_id, None)
+        self._reactions[message_id] = {'emoji': emoji[:MAX_EMOJI], 'at': now_ms()}
+        while len(self._reactions) > MAX_MESSAGES:
+            self._reactions.pop(next(iter(self._reactions)))
 
     def _add(self, **message):
         message.setdefault('at', now_ms())
@@ -145,6 +162,9 @@ class ChatLog:
                     codes[code] = codes.get(code, 0) + 1
                 self.stats['last_activity_code'] = code
                 return
+            if name == 'reactions.updated':
+                self._reaction(payload)
+                return
             if name == 'approvals.snapshot':
                 pending = payload.get('pending_approvals')
                 self.pending_approvals = len(pending) if isinstance(pending, list) else None
@@ -166,7 +186,8 @@ class ChatLog:
 
     def snapshot(self):
         with self.lock:
-            return {'messages': deepcopy(list(self._messages)), 'activity': self.activity,
+            return {'messages': deepcopy(list(self._messages)), 'reactions': deepcopy(self._reactions),
+                    'activity': self.activity,
                     'pending_approvals': self.pending_approvals, 'stats': deepcopy(self.stats)}
 
     def link_stats(self):

@@ -14,6 +14,8 @@ export type Message = {
   at: number;
   mine?: boolean | null;
   channel?: string | null;
+  /** Muse's emoji reactions to this message (absent when none). */
+  reactions?: string[];
 };
 
 type Shape = { w: number; h: number; radius: number; ear: number };
@@ -276,7 +278,15 @@ function renderStatus() {
 
 // ---------- Thread ----------
 
-type Rendered = { el: HTMLElement; body: HTMLElement; text: string; status: string; md: MdState | null };
+type Rendered = {
+  el: HTMLElement;
+  body: HTMLElement;
+  text: string;
+  status: string;
+  md: MdState | null;
+  /** The reactions as shown, joined; "" when none. */
+  reactions: string;
+};
 const rendered = new Map<string, Rendered>();
 let displayCard: HTMLElement | null = null;
 let displayKey = "";
@@ -290,6 +300,23 @@ function messageElement(m: Message) {
   if (m.role === "muse") body.className = "md";
   el.append(body);
   return { el, body };
+}
+
+/** Muse's emoji under a message, like the official app shows them. */
+function renderReactions(item: Rendered, emoji: string[]) {
+  const joined = emoji.join(" ");
+  if (joined === item.reactions) return;
+  item.reactions = joined;
+  item.el.querySelector(":scope > .reactions")?.remove();
+  if (emoji.length === 0) return;
+  const row = document.createElement("div");
+  row.className = "reactions";
+  for (const e of emoji) {
+    const span = document.createElement("span");
+    span.textContent = e;
+    row.append(span);
+  }
+  item.el.append(row);
 }
 
 /** Updates the thread in place. Returns true if it grew. */
@@ -319,7 +346,7 @@ function renderThread(s: Snapshot): boolean {
     let item = rendered.get(m.key);
     if (!item) {
       const { el, body } = messageElement(m);
-      item = { el, body, text: "", status: "", md: m.role === "muse" ? newMdState() : null };
+      item = { el, body, text: "", status: "", md: m.role === "muse" ? newMdState() : null, reactions: "" };
       rendered.set(m.key, item);
       thread.insertBefore(el, displayCard);
     }
@@ -332,6 +359,7 @@ function renderThread(s: Snapshot): boolean {
       item.status = m.status;
       item.el.classList.toggle("failed", ["failed", "refused", "not connected"].includes(m.status));
     }
+    renderReactions(item, m.reactions ?? []);
   }
   // History from the official app can arrive older than what is shown; keep time order.
   const order = messages.filter((m) => rendered.has(m.key)).map((m) => rendered.get(m.key)!.el);
