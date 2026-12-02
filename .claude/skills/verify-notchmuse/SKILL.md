@@ -10,15 +10,17 @@ NotchMuse の画面は `index.html` と `src/*.ts` の page で、ノッチの�
 
 - page: `scripts/ui-test.sh` が page をビルドし、Tauri の代役（`scripts/ui-test/mock.js`）を入れて、headless の agent-browser で `scripts/ui-test/tests.js` を走らせる
 - Rust: `cargo test --lib`。カーソルによる開閉の判定は `Hover::step`（`src-tauri/src/lib.rs`）にあり、実カーソルなしで確かめられる
+- gadget: `gadget/` の pytest。Muse の返事のストリームを会話にまとめる部分（本文、リアクション、リンクカード）は `gadget/src/muse_mac/live.py` にある
 
 ## Launch
 
 アプリ本体は起動しない。`verify.sh` が毎回、一時ディレクトリに page を置き、空いているポートで配って、終わると消す。
 
 ```sh
-.claude/skills/verify-notchmuse/verify.sh          # page と Rust の両方
+.claude/skills/verify-notchmuse/verify.sh          # page、Rust、gadget の全部
 .claude/skills/verify-notchmuse/verify.sh ui       # page だけ（約30秒）
 .claude/skills/verify-notchmuse/verify.sh rust     # Rust だけ
+.claude/skills/verify-notchmuse/verify.sh gadget   # gadget の pytest だけ（初回は uv が gadget/.venv を作る）
 ```
 
 worktree でも動く。cargo は本体の checkout の `src-tauri/target` を使うので、全体のビルドをやり直さない。
@@ -31,7 +33,7 @@ worktree でも動く。cargo は本体の checkout の `src-tauri/target` を�
 
 ## Doctor
 
-`verify.sh` は最初に `doctor.txt` を書く。中身はブランチ、コミット、未コミットのファイル数、`bun`・`agent-browser`・`cargo`・`python3` の場所。
+`verify.sh` は最初に `doctor.txt` を書く。中身はブランチ、コミット、未コミットのファイル数、`bun`・`agent-browser`・`cargo`・`python3` の場所（gadget と全部のときは `uv` も）。
 どれかが無ければ終了コード2で止まる。`node_modules` が無ければ `bun install` する。
 
 ## Drive
@@ -54,6 +56,7 @@ Rust の判定を変えたら、`src-tauri/src/lib.rs` の `mod tests` に、読
 - `doctor.txt`: どのコミットをどの道具で確かめたか
 - `ui-test.txt`: 検査ごとの PASS か FAIL と、判定に使った値（JSON）
 - `cargo-test.txt`: cargo test の全出力
+- `gadget-test.txt`: gadget の pytest の出力
 - `summary.json`: 部分ごとの終了コードと件数
 
 判定は文言ではなく、`data-mode`、`__mock.calls`、`document.activeElement` で見る。

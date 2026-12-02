@@ -16,6 +16,10 @@ MAX_MESSAGES = 200
 MAX_TEXT = 2000
 MAX_EMOJI = 20
 MAX_EMOJI_CHARS = 16
+MAX_LINKS = 8
+MAX_URL = 2048
+MAX_DISPLAY = 500
+RICH_FIELDS = ('presentations', 'widgets', 'resources')
 HEALTHY_STREAM_S = 30
 RESUBSCRIBE_MAX_S = 60
 
@@ -34,20 +38,42 @@ MAX_EVENT_KINDS = 64
 
 
 _KEY = re.compile(r'^[a-z][a-z0-9_]{0,39}$')
+# Card and widget items use camelCase field names (presentationId, displayText).
+_CAMEL_KEY = re.compile(r'^[a-z][a-zA-Z0-9_]{0,39}$')
 
 
-def _safe_shape(value):
+def _safe_shape(value, key=_KEY):
     """link.shape, with any key that is not a plain field name (an id, say) masked."""
     if isinstance(value, dict):
-        return {(key if isinstance(key, str) and _KEY.match(key) else '<key>'): _safe_shape(item) for key, item in value.items()}
+        return {(k if isinstance(k, str) and key.match(k) else '<key>'): _safe_shape(item, key) for k, item in value.items()}
     if isinstance(value, list):
-        return [_safe_shape(value[0])] if value else []
+        return [_safe_shape(value[0], key)] if value else []
     return value
 
 
 def _category(value):
     """A short lowercase label such as a channel name; anything else is dropped."""
     return value if isinstance(value, str) and _CATEGORY.match(value) else None
+
+
+def _links(value):
+    """The external_link presentations of a list, cut down to the official app's
+    cached shape: {kind, data: {url}, displayText}. Other kinds are dropped."""
+    out = []
+    for item in value if isinstance(value, list) else ():
+        if not isinstance(item, dict) or item.get('kind') != 'external_link':
+            continue
+        data = item.get('data')
+        url = _text(data.get('url')) if isinstance(data, dict) else None
+        if url is None or len(url) > MAX_URL:
+            continue
+        display = _text(item.get('displayText')) or _text(item.get('display_text')) or ''
+        out.append({'kind': 'external_link', 'data': {'url': url}, 'displayText': display[:MAX_DISPLAY]})
+    return out
+
+
+def _message_id(value):
+    return next((_text(value.get(key)) for key in ('message_id', 'messageId', 'id') if _text(value.get(key))), None)
 
 
 class ChatLog:
@@ -66,8 +92,13 @@ class ChatLog:
                       'sessions': 0, 'replies_for_this_mac': 0,
                       # Origin evidence: event names, labels and counts only, never text or ids.
                       'event_kinds': {}, 'event_shapes': {}, 'channels': {},
+                      # Link cards and widgets: key/type shapes of the first non-empty
+                      # list per event and field, and item kinds. Never text or URLs.
+                      'rich_shapes': {}, 'presentation_kinds': {},
                       'messages_by_origin': {'this_mac': 0, 'other_device': 0, 'other_context': 0, 'no_context': 0}}
         self._origin = {}
+        # Field sets of transcript messages whose shape is already in rich_shapes.
+        self._transcript_fields = set()
         # Muse's emoji reactions by message id, from reactions.updated (full set
         # per message; an empty list means they were removed). Token-guarded /chat only.
         self._reactions = {}
@@ -146,6 +177,61 @@ class ChatLog:
             self.stats['channels'][channel] = self.stats['channels'].get(channel, 0) + 1
         return origin, channel
 
+    def _record_rich(self, label, value):
+        if not isinstance(value, list) or not value:
+            return
+        shapes = self.stats['rich_shapes']
+        if label in shapes or len(shapes) < MAX_EVENT_KINDS:
+            shapes.setdefault(label, _safe_shape(link.shape(value), _CAMEL_KEY))
+        kinds = self.stats['presentation_kinds']
+        for item in value:
+            kind = _category(item.get('kind')) if isinstance(item, dict) else None
+            if kind and (kind in kinds or len(kinds) < MAX_EVENT_KINDS):
+                kinds[kind] = kinds.get(kind, 0) + 1
+
+    def _attach_links(self, server_id, links, origin, channel, streaming):
+        if server_id is None or not links:
+            return
+        known = self._by_server.get(server_id)
+        message = self._muse(server_id, origin, channel)
+        if known is None and not streaming:
+            # A card that arrives as a message of its own has no text to wait for.
+            message['status'] = 'done'
+        kept = message.setdefault('presentations', [])
+        for item in links:
+            if len(kept) < MAX_LINKS and all(k['data']['url'] != item['data']['url'] for k in kept):
+                kept.append(item)
+
+    def _fold_rich(self, name, payload, server_id, origin, channel):
+        """Link cards ride on any event, as a list on the reply or as a message of
+        its own in a finished turn's transcript. The official app caches a card as
+        a separate message whose text is empty; the stream has not been seen
+        carrying one, so the shape of every non-empty list and of every new set of
+        transcript-message fields is recorded (keys and types only)."""
+        for field, value in payload.items():
+            if isinstance(field, str) and _KEY.match(field):
+                self._record_rich(f'{name} {field}', value)
+        streaming = name in ('delta.message_start', 'delta.text_append')
+        self._attach_links(server_id, _links(payload.get('presentations')), origin, channel, streaming)
+        transcript = payload.get('transcript')
+        items = transcript.get('messages') if isinstance(transcript, dict) else None
+        for item in items if isinstance(items, list) else ():
+            if not isinstance(item, dict):
+                continue
+            fields = frozenset(k for k in item if isinstance(k, str))
+            if fields not in self._transcript_fields and len(self._transcript_fields) < MAX_EVENT_KINDS:
+                self._transcript_fields.add(fields)
+                shapes = self.stats['rich_shapes']
+                if len(shapes) < MAX_EVENT_KINDS:
+                    label = f'{name} transcript.messages#{len(self._transcript_fields)}'
+                    shapes[label] = _safe_shape(link.shape(item), _CAMEL_KEY)
+            for field, value in item.items():
+                if isinstance(field, str) and _CAMEL_KEY.match(field):
+                    self._record_rich(f'{name} transcript.messages.{field}', value)
+            links = _links(item.get('presentations'))
+            if links:
+                self._attach_links(_message_id(item) or server_id, links, origin, channel, False)
+
     def apply(self, name, payload, _seq=None):
         """Fold one /chat/subscribe event. Unknown events only count as traffic."""
         with self.lock:
@@ -154,6 +240,7 @@ class ChatLog:
             context = payload.get('chat_context') if isinstance(payload.get('chat_context'), dict) else {}
             server_id = _text(payload.get('message_id')) or _text(payload.get('id'))
             origin, channel = self._count_origin(name, context, server_id, payload)
+            self._fold_rich(name, payload, server_id, origin, channel)
             if name == 'agent.status':
                 self.activity = _text(payload.get('activity_text')) or _text(payload.get('activity_code')) or ''
                 code = _category(payload.get('activity_code'))

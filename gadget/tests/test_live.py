@@ -310,3 +310,85 @@ def test_chat_log_keeps_reactions_by_message_id_on_the_guarded_route_only():
         chat.apply('reactions.updated', {'message_id': f'n{i}', 'reactions': [{'emoji': '👍'}]})
     reactions = chat.snapshot()['reactions']
     assert len(reactions) == 200 and 'n299' in reactions and 'd262eda8-3d57-4d7b-a177-c5daec1f4632' not in reactions
+
+
+# A link card as the official Muse app caches it (seen 2026-12-02, contents
+# replaced): kind external_link, data.url, displayText "[title](url)". The
+# reply stream has not been seen carrying one yet, so these are guesses at
+# where it can appear, all in that shape.
+CARD = {'presentationId': 'widget-0', 'kind': 'external_link', 'presentationMessageId': 'card-1',
+        'displayText': '[Someone (@someone) on X](https://x.com/someone/status/1)',
+        'replyToText': '[Someone (@someone) on X](https://x.com/someone/status/1)',
+        'state': {'version': 0, 'data': {}}, 'data': {'url': 'https://x.com/someone/status/1'},
+        'hostMessageId': 'card-1'}
+KEPT = {'kind': 'external_link', 'data': {'url': 'https://x.com/someone/status/1'},
+        'displayText': '[Someone (@someone) on X](https://x.com/someone/status/1)'}
+
+
+def test_chat_log_keeps_link_cards_on_the_reply_they_arrive_with():
+    chat = ChatLog(device_id='node-1')
+    context = {'device_id': 'node-1'}
+    chat.apply('delta.message_start', {'message_id': 'm1', 'chat_context': context, 'presentations': [], 'resources': []})
+    chat.apply('delta.text_append', {'message_id': 'm1', 'text': 'これだね：\n\n', 'presentations': [CARD], 'widgets': []})
+    chat.apply('delta.message_done', {'message_id': 'm1', 'chat_context': context, 'presentations': [CARD, {'kind': 'browser_task'}]})
+    [reply] = chat.snapshot()['messages']
+    assert reply['text'] == 'これだね：\n\n'
+    assert reply['presentations'] == [KEPT]
+
+
+def test_chat_log_keeps_a_link_card_that_is_a_message_of_its_own():
+    chat = ChatLog(device_id='node-1')
+    context = {'device_id': 'node-1'}
+    chat.apply('delta.message_done', {'message_id': 'host', 'chat_context': context, 'text': 'これだね：'})
+    # As its own message under an event name the log does not fold yet.
+    chat.apply('presentation.created', {'message_id': 'card-1', 'presentations': [CARD]})
+    # Inside the finished turn's transcript, keyed the way the cache keys it.
+    chat.apply('delta.message_done', {'message_id': 'host', 'chat_context': context, 'text': 'これだね：',
+                                      'transcript': {'messages': [{'messageId': 'card-2', 'content': '',
+                                                                   'presentationCarrier': True,
+                                                                   'presentations': [dict(CARD, data={'url': 'https://example.com/a'},
+                                                                                          displayText='')]}]}})
+    messages = chat.snapshot()['messages']
+    assert [(m['server_id'], m['text'], m['status'], [p['data']['url'] for p in m.get('presentations', [])]) for m in messages] == [
+        ('host', 'これだね：', 'done', []),
+        ('card-1', '', 'done', ['https://x.com/someone/status/1']),
+        ('card-2', '', 'done', ['https://example.com/a']),
+    ]
+
+
+def test_chat_log_records_the_shape_of_cards_and_widgets_without_content():
+    chat = ChatLog(device_id='node-1')
+    chat.apply('delta.text_append', {'message_id': 'm1', 'text': 'x', 'presentations': [CARD],
+                                     'widgets': [{'kind': 'option', 'data': {'options': ['secret choice']}}],
+                                     'resources': []})
+    chat.apply('delta.message_done', {'message_id': 'm1', 'transcript': {'messages': [{'id': 'card-9', 'presentations': [CARD]}]}})
+    stats = chat.link_stats()
+    shapes = stats['rich_shapes']
+    assert shapes['delta.text_append presentations'] == [{'data': {'url': 'str[30]'}, 'displayText': 'str[57]', 'hostMessageId': 'str[6]',
+                                                           'kind': 'str[13]', 'presentationId': 'str[8]',
+                                                           'presentationMessageId': 'str[6]', 'replyToText': 'str[57]',
+                                                           'state': {'data': 'dict', 'version': 'int'}}]
+    assert shapes['delta.text_append widgets'] == [{'data': {'options': ['str[13]']}, 'kind': 'str[6]'}]
+    assert 'delta.text_append resources' not in shapes, 'empty lists say nothing'
+    message = shapes['delta.message_done transcript.messages#1']
+    assert set(message) == {'id', 'presentations'} and message['presentations'][0]['kind'] == 'str[13]'
+    assert shapes['delta.message_done transcript.messages.presentations'][0]['kind'] == 'str[13]'
+    assert stats['presentation_kinds'] == {'external_link': 2, 'option': 1}
+    # A card may come under a list name nobody has seen, or as a transcript
+    # message with other fields: every non-empty list and every new set of
+    # transcript fields is kept, up to a limit.
+    chat.apply('delta.message_done', {'message_id': 'm2', 'actions': [{'kind': 'open_url', 'url': 'https://secret.example/'}],
+                                      'transcript': {'messages': [{'id': 'a', 'content': 'secret text'},
+                                                                  {'id': 'b', 'content': 'more secret'},
+                                                                  {'messageId': 'c', 'content': '', 'presentationCarrier': True}]}})
+    shapes = chat.link_stats()['rich_shapes']
+    assert shapes['delta.message_done actions'] == [{'kind': 'str[8]', 'url': 'str[23]'}]
+    assert shapes['delta.message_done transcript.messages#2'] == {'content': 'str[11]', 'id': 'str[1]'}
+    assert shapes['delta.message_done transcript.messages#3'] == {'content': 'str[0]', 'messageId': 'str[1]', 'presentationCarrier': 'bool'}
+    assert 'delta.message_done transcript.messages#4' not in shapes, 'the same fields again add nothing'
+    for i in range(200):
+        chat.apply(f'other.event_{i}', {'items': [{'kind': 'x'}]})
+    assert len(chat.link_stats()['rich_shapes']) <= 64
+    text = json.dumps(stats)
+    assert 'x.com' not in text and 'secret' not in text and 'Someone' not in text
+    assert 'secret' not in json.dumps(chat.link_stats())

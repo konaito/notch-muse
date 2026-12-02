@@ -17,6 +17,10 @@
 //!   The top-level `reactions` maps a messageId to Muse's emoji on it
 //!   (`{"d262eda8-...": ["👍"]}`, seen 2026-12-01); messages without
 //!   reactions have no key. `cachedAtMs` is when the app wrote the file.
+//!   A link card is a message of its own with empty `content`,
+//!   `presentationCarrier: true` and `presentations: [{ kind: "external_link",
+//!   data: { url }, displayText: "[title](url)" }]` (seen 2026-12-02); the URL
+//!   is not in any message's text.
 
 use base64::Engine;
 use serde::Serialize;
@@ -262,8 +266,9 @@ pub struct Transcript {
 /// half-written file; one retry is made after 150 ms. Callers that already
 /// show a transcript should keep it when this returns empty.
 ///
-/// Messages whose content has no text (for example, assistant messages that
-/// only carry a widget) and messages with other roles are skipped.
+/// Link cards become their links (see [`presentation_links`]). Other messages
+/// whose content has no text (for example, assistant messages that only carry
+/// a browser-task widget) and messages with other roles are skipped.
 pub fn transcript() -> Transcript {
     let Some(dir) = durable_dir() else {
         return Transcript::default();
@@ -338,7 +343,12 @@ fn parse_transcript(root: &Value) -> Vec<EndoMessage> {
         let Some(role) = m.get("role").and_then(Value::as_str).and_then(map_role) else {
             continue;
         };
-        let Some(text) = m.get("content").and_then(extract_text) else {
+        // A link card is a message of its own whose text is empty.
+        let Some(text) = m
+            .get("content")
+            .and_then(extract_text)
+            .or_else(|| m.get("presentations").and_then(presentation_links))
+        else {
             continue;
         };
         let Some(at) = ["createdAt", "clientSentAt"]
@@ -396,6 +406,62 @@ fn extract_text(v: &Value) -> Option<String> {
         }
     }
     walk(v, 0).filter(|s| !s.trim().is_empty())
+}
+
+/// The `external_link` presentations of a message as Markdown links, one per
+/// paragraph: `[title](<url>)` when `displayText` is `[title](url)` for the
+/// same URL, otherwise the bare `<url>`. Only http(s) URLs are kept, and each
+/// once. `None` when there are none.
+///
+/// The official app shows these as link cards and keeps the URL out of the
+/// message text (a card is a message of its own with empty `content`), so
+/// without this the link disappears. Keys may be camelCase (cache) or
+/// snake_case (reply stream).
+pub fn presentation_links(v: &Value) -> Option<String> {
+    let mut seen = HashSet::new();
+    let lines: Vec<String> = v
+        .as_array()?
+        .iter()
+        .filter(|p| p.get("kind").and_then(Value::as_str) == Some("external_link"))
+        .filter_map(|p| {
+            let url = p.get("data").and_then(|d| d.get("url")).and_then(Value::as_str).filter(|u| web_url(u))?;
+            if !seen.insert(url) {
+                return None;
+            }
+            let display = ["displayText", "display_text"].iter().find_map(|k| p.get(*k).and_then(Value::as_str));
+            Some(match display.and_then(|d| markdown_title(d, url)) {
+                Some(title) => format!("[{}](<{url}>)", escape_markdown(title)),
+                None => format!("<{url}>"),
+            })
+        })
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n\n"))
+}
+
+fn web_url(u: &str) -> bool {
+    (u.starts_with("https://") || u.starts_with("http://"))
+        && u.len() <= 2048
+        && !u.chars().any(|c| c.is_whitespace() || c.is_control() || c == '<' || c == '>')
+}
+
+/// `title` from `[title](url)` (or `[title](<url>)`) whose target is `url`.
+fn markdown_title<'a>(display: &'a str, url: &str) -> Option<&'a str> {
+    let inner = display.trim().strip_prefix('[')?.strip_suffix(')')?;
+    let (title, target) = inner.rsplit_once("](")?;
+    let target = target.strip_prefix('<').and_then(|t| t.strip_suffix('>')).unwrap_or(target);
+    let title = title.trim();
+    (target == url && !title.is_empty()).then_some(title)
+}
+
+fn escape_markdown(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if matches!(c, '\\' | '[' | ']' | '(' | ')' | '*' | '_' | '`' | '<' | '>' | '~') {
+            out.push('\\');
+        }
+        out.push(if c.is_control() { ' ' } else { c });
+    }
+    out
 }
 
 /// Milliseconds since the Unix epoch from an ISO 8601 string
@@ -683,6 +749,72 @@ mod tests {
                 ("m2", "muse", "part one\npart two", 1767323046000),
                 ("m3", "muse", "object text", 1767323047000),
             ]
+        );
+    }
+
+    /// The shape of a link card in the official app's cache (seen 2026-12-02,
+    /// contents replaced): a separate assistant message with empty `content`,
+    /// `presentationCarrier: true` and one `external_link` presentation.
+    fn link_card(id: &str, display: &str, url: &str) -> Value {
+        json!({
+            "id": id, "messageId": id, "role": "assistant", "content": "",
+            "createdAt": "2026-12-02T02:15:25.885Z", "presentationCarrier": true,
+            "isTextStreaming": false, "sortSeq": 24166, "sortSeqSource": "canonical",
+            "presentations": [{
+                "presentationId": "widget-00000000-0000-0000-0000-000000000000",
+                "kind": "external_link", "presentationMessageId": id, "hostMessageId": id,
+                "displayText": display, "replyToText": display,
+                "state": {"version": 0, "data": {}}, "fromHistory": true,
+                "data": {"url": url}, "createdAt": "2026-12-02T02:15:25.885Z"
+            }]
+        })
+    }
+
+    #[test]
+    fn transcript_keeps_link_cards_as_links() {
+        let v = json!({
+            "messageIds": ["host", "card", "bare", "browser"],
+            "messagesById": {
+                "host": {"id": "host", "role": "assistant", "content": "これだね：\n\n", "createdAt": "2026-12-02T02:15:25.329Z"},
+                "card": link_card("card", "[Someone (@someone) on X](https://x.com/someone/status/1)", "https://x.com/someone/status/1"),
+                "bare": link_card("bare", "", "https://example.com/a_(b)"),
+                "browser": {"id": "browser", "role": "assistant", "content": "", "presentationCarrier": true,
+                    "createdAt": "2026-12-02T02:15:27.000Z", "widgets": [{"kind": "browser_task", "data": {}}]}
+            }
+        });
+        let texts: Vec<(String, String)> = parse_transcript(&v).into_iter().map(|m| (m.id, m.text)).collect();
+        assert_eq!(
+            texts,
+            vec![
+                ("host".to_string(), "これだね：\n\n".to_string()),
+                ("card".to_string(), "[Someone \\(@someone\\) on X](<https://x.com/someone/status/1>)".to_string()),
+                ("bare".to_string(), "<https://example.com/a_(b)>".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn presentation_links_only_take_web_urls() {
+        let item = |kind: &str, url: &str, display: &str| {
+            json!({"kind": kind, "data": {"url": url}, "displayText": display})
+        };
+        assert_eq!(presentation_links(&json!([item("external_link", "javascript:alert(1)", "[x](javascript:alert(1))")])), None);
+        assert_eq!(presentation_links(&json!([item("external_link", "https://a.example/x y", "")])), None);
+        assert_eq!(presentation_links(&json!([item("browser_task", "https://a.example/", "")])), None);
+        assert_eq!(presentation_links(&json!({"kind": "external_link"})), None);
+        // A title whose link points elsewhere is not trusted: the URL itself is shown.
+        assert_eq!(
+            presentation_links(&json!([item("external_link", "https://a.example/", "[t](https://b.example/)")])).as_deref(),
+            Some("<https://a.example/>")
+        );
+        // snake_case keys (the reply stream's spelling) and duplicates.
+        assert_eq!(
+            presentation_links(&json!([
+                {"kind": "external_link", "data": {"url": "https://a.example/"}, "display_text": "[A [1]](https://a.example/)"},
+                item("external_link", "https://a.example/", "")
+            ]))
+            .as_deref(),
+            Some("[A \\[1\\]](<https://a.example/>)")
         );
     }
 
