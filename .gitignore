@@ -25,3 +25,6 @@ dist-ssr
 
 # Screenshots and state dumps contain conversation content
 evidence/
+
+# Verification evidence (verify-notchmuse); kept outside worktrees
+artifacts/

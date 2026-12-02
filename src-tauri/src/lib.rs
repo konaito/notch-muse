@@ -108,6 +108,54 @@ fn toggle_from_hotkey(app: &AppHandle) {
     }
 }
 
+/// Hover's open and close decisions, apart from reading the cursor so they can be tested.
+struct Hover {
+    /// The cursor is over the visible island.
+    inside: bool,
+    /// When the cursor last crossed the island's edge.
+    changed_at: Instant,
+    /// This hover already opened the island once; it does not open it again.
+    opened_this_hover: bool,
+    /// The mode at the last reading.
+    was_expanded: bool,
+}
+
+impl Hover {
+    fn new(now: Instant) -> Self {
+        Hover { inside: false, changed_at: now, opened_this_hover: false, was_expanded: false }
+    }
+
+    /// Takes one reading of the cursor. Returns whether it crossed the island's
+    /// edge, and the mode to change to, if any.
+    fn step(&mut self, inside: bool, mode: Mode, is_key: bool, pinned: bool, now: Instant) -> (bool, Option<Mode>) {
+        let crossed = inside != self.inside;
+        if crossed {
+            self.inside = inside;
+            self.changed_at = now;
+            self.opened_this_hover = false;
+        }
+        let expanded = mode == Mode::Expanded;
+        // Closed with the cursor still over it (a click on the notch row, Esc, the
+        // hotkey): it stays closed until the cursor leaves and comes back.
+        if self.was_expanded && !expanded && inside {
+            self.opened_this_hover = true;
+        }
+        self.was_expanded = expanded;
+        if pinned {
+            return (crossed, None);
+        }
+        let held = now.duration_since(self.changed_at);
+        if inside && !self.opened_this_hover && !expanded && held >= HOVER_OPEN {
+            self.opened_this_hover = true;
+            (crossed, Some(Mode::Expanded))
+        } else if !inside && expanded && held >= LEAVE_CLOSE && !is_key {
+            (crossed, Some(Mode::Collapsed))
+        } else {
+            (crossed, None)
+        }
+    }
+}
+
 /// Watches the cursor: hover opens, leaving closes, and outside the visible
 /// island the window ignores the mouse so clicks reach the apps underneath.
 fn watch_cursor(app: AppHandle) {
@@ -116,9 +164,7 @@ fn watch_cursor(app: AppHandle) {
         let g = state.geometry;
         let (win_w, _) = island::window_size(g.notch_width);
         let origin_x = g.center_x - win_w / 2.0;
-        let mut inside = false;
-        let mut changed_at = Instant::now();
-        let mut opened_this_hover = false;
+        let mut hover = Hover::new(Instant::now());
         let mut ignoring: Option<bool> = None;
         loop {
             let mode = *state.mode.lock().unwrap();
@@ -128,10 +174,11 @@ fn watch_cursor(app: AppHandle) {
             let now_inside = island::cursor()
                 .map(|(cx, cy)| cx >= origin_x + x && cx <= origin_x + x + w && cy >= g.top_y + y && cy <= g.top_y + y + h + pad)
                 .unwrap_or(false);
-            if now_inside != inside {
-                inside = now_inside;
-                changed_at = Instant::now();
-                opened_this_hover = false;
+            let pinned = state.pinned.load(Ordering::SeqCst);
+            let is_key = state.is_key.load(Ordering::SeqCst);
+            let (crossed, next) = hover.step(now_inside, mode, is_key, pinned, Instant::now());
+            let inside = hover.inside;
+            if crossed {
                 let _ = app.emit("notch://hover", inside);
             }
             let ignore = !inside;
@@ -146,14 +193,8 @@ fn watch_cursor(app: AppHandle) {
                     }
                 });
             }
-            if !state.pinned.load(Ordering::SeqCst) {
-                let held = changed_at.elapsed();
-                if inside && !opened_this_hover && mode != Mode::Expanded && held >= HOVER_OPEN {
-                    opened_this_hover = true;
-                    set_mode_now(&app, Mode::Expanded);
-                } else if !inside && mode == Mode::Expanded && held >= LEAVE_CLOSE && !state.is_key.load(Ordering::SeqCst) {
-                    set_mode_now(&app, Mode::Collapsed);
-                }
+            if let Some(next) = next {
+                set_mode_now(&app, next);
             }
             // 60Hz near the island, 10Hz when the cursor is far away.
             let near = island::cursor()
@@ -606,4 +647,74 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TICK: Duration = Duration::from_millis(16);
+
+    /// Feeds readings every 16ms for `ms`, applying the decisions as the app does.
+    fn run(h: &mut Hover, t: &mut Instant, mode: &mut Mode, inside: bool, is_key: bool, ms: u64) -> Vec<Mode> {
+        let mut changes = Vec::new();
+        let end = *t + Duration::from_millis(ms);
+        while *t < end {
+            *t += TICK;
+            if let (_, Some(next)) = h.step(inside, *mode, is_key, false, *t) {
+                *mode = next;
+                changes.push(next);
+            }
+        }
+        changes
+    }
+
+    #[test]
+    fn hover_opens_and_leaving_closes() {
+        let mut t = Instant::now();
+        let mut h = Hover::new(t);
+        let mut mode = Mode::Collapsed;
+        assert_eq!(run(&mut h, &mut t, &mut mode, true, false, 300), vec![Mode::Expanded]);
+        assert_eq!(run(&mut h, &mut t, &mut mode, false, false, 300), vec![Mode::Collapsed]);
+    }
+
+    #[test]
+    fn leaving_a_key_panel_keeps_it_open() {
+        let mut t = Instant::now();
+        let mut h = Hover::new(t);
+        let mut mode = Mode::Collapsed;
+        run(&mut h, &mut t, &mut mode, true, false, 300);
+        assert_eq!(run(&mut h, &mut t, &mut mode, false, true, 1000), vec![]);
+        assert_eq!(mode, Mode::Expanded);
+    }
+
+    /// A click opened it before the hover delay, and a click on the notch row closed
+    /// it with the cursor still there: hover must not open it again.
+    #[test]
+    fn closed_by_a_click_while_over_it_stays_closed() {
+        let mut t = Instant::now();
+        let mut h = Hover::new(t);
+        let mut mode = Mode::Collapsed;
+        run(&mut h, &mut t, &mut mode, true, false, 48);
+        mode = Mode::Expanded; // the click
+        run(&mut h, &mut t, &mut mode, true, true, 1000);
+        mode = Mode::Collapsed; // the second click
+        assert_eq!(run(&mut h, &mut t, &mut mode, true, false, 1000), vec![]);
+        // Leaving and coming back is a new hover, which opens it.
+        run(&mut h, &mut t, &mut mode, false, false, 200);
+        assert_eq!(run(&mut h, &mut t, &mut mode, true, false, 300), vec![Mode::Expanded]);
+    }
+
+    /// Held open by a click, the cursor went away and came back, then a click closed it.
+    #[test]
+    fn closed_after_coming_back_stays_closed() {
+        let mut t = Instant::now();
+        let mut h = Hover::new(t);
+        let mut mode = Mode::Collapsed;
+        run(&mut h, &mut t, &mut mode, true, false, 300);
+        run(&mut h, &mut t, &mut mode, false, true, 500);
+        run(&mut h, &mut t, &mut mode, true, true, 500);
+        mode = Mode::Collapsed;
+        assert_eq!(run(&mut h, &mut t, &mut mode, true, false, 1000), vec![]);
+    }
 }
