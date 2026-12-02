@@ -76,6 +76,11 @@ let lastCaption: string | null = null;
 let lastImage: string | null = null;
 let peekTimer = 0;
 let unread = false;
+/**
+ * True once a click has opened the panel or held a hover-opened one open (the panel
+ * is key then, so leaving no longer closes it). A later click on the notch row closes it.
+ */
+let heldByClick = false;
 
 // Not written in bench mode: the log is for reading the user's own hover and key use.
 const uiEvent = (name: string) => {
@@ -125,6 +130,7 @@ function onMode(mode: Mode) {
   ui.mode = mode;
   island.dataset.mode = mode;
   uiEvent(`mode:${mode}`);
+  if (mode !== "expanded") heldByClick = false;
   if (mode === "expanded") {
     island.classList.remove("peeking");
     window.clearTimeout(peekTimer);
@@ -633,9 +639,18 @@ function focusInput() {
 island.addEventListener("mousedown", (event) => {
   const target = event.target as HTMLElement;
   if (ui.mode !== "expanded") {
+    heldByClick = true;
     open(true);
     return;
   }
+  // The notch row (beside the camera) toggles: a click that opened or held the panel,
+  // then a click here, closes it. The avatar and the approvals label stop the event first.
+  if (heldByClick && target.closest(".top")) {
+    event.preventDefault();
+    close();
+    return;
+  }
+  heldByClick = true;
   // The panel becomes key without activating the app, so typing goes here and the
   // app in front stays in front.
   if (!ui.bench) void invoke("focus_panel");

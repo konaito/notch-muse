@@ -83,6 +83,52 @@ window.__runTests = async function () {
   document.querySelector(".composer [name=text]").blur();
   results.push({ name: "clicking the open panel focuses the input; hover does not", ok: !hoverFocus && clickFocus && focusCalls > 0, detail: { hoverFocus, clickFocus, focusCalls } });
 
+  // Opened (or held open) by a click: a second click on the notch row closes it.
+  // Clicks in the conversation and the composer keep it open.
+  {
+    const top = document.querySelector(".top");
+    const field = document.querySelector(".composer [name=text]");
+    const press = async (el) => { el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true })); el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true })); await sleep(100); };
+    const mode = () => document.getElementById("island").dataset.mode;
+    const releases = () => __mock.calls.filter((c) => c.cmd === "release_panel").length;
+    close();
+    await sleep(600);
+    // (a) click opens, clicks inside keep it, a click on the row closes it.
+    await press(top);
+    const openedByClick = mode();
+    await press(thread.querySelector(".msg"));
+    await press(field);
+    const afterInside = mode();
+    const releasesBefore = releases();
+    await press(top);
+    const afterRowClick = mode();
+    const released = releases() - releasesBefore;
+    results.push({ name: "a click-opened panel closes on a click on the notch row, not inside", ok: openedByClick === "expanded" && afterInside === "expanded" && afterRowClick === "collapsed" && released === 1 && document.activeElement !== field, detail: { openedByClick, afterInside, afterRowClick, released } });
+    // (b) hover opened: the first click holds it open and focuses the input, the next closes.
+    await sleep(600);
+    open();
+    await sleep(600);
+    await press(top);
+    const heldMode = mode();
+    const heldFocus = document.activeElement === field;
+    await press(top);
+    const secondMode = mode();
+    results.push({ name: "hover-opened: the first row click holds it, the second closes", ok: heldMode === "expanded" && heldFocus && secondMode === "collapsed", detail: { heldMode, heldFocus, secondMode } });
+    // (c) closed another way (Esc), the next hover-open starts fresh: a row click does not close it.
+    await sleep(600);
+    await press(top);
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await sleep(100);
+    const escMode = mode();
+    await sleep(600);
+    open();
+    await sleep(600);
+    await press(top);
+    const freshMode = mode();
+    results.push({ name: "after Esc, a hover-open does not close on its first row click", ok: escMode === "collapsed" && freshMode === "expanded", detail: { escMode, freshMode } });
+    field.blur();
+  }
+
   // ---------- First-run form and the notch's left side ----------
   const sheet = document.querySelector(".sheet");
   const island = document.getElementById("island");
