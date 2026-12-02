@@ -108,6 +108,24 @@ window.__runTests = async function () {
     await sleep(600);
     open();
     await sleep(600);
+    // A real click on the notch row lands in .top: nothing laid over it takes the click,
+    // with the conversation or with the settings sheet showing.
+    const rowHits = () => {
+      const r = document.getElementById("island").getBoundingClientRect();
+      const y = r.top + top.getBoundingClientRect().height / 2;
+      return [0.02, 0.1, 0.5, 0.9, 0.98].map((f) => {
+        const el = document.elementFromPoint(r.left + r.width * f, y);
+        return { f, inTop: !!el?.closest(".top"), el: el ? `${el.tagName.toLowerCase()}.${el.className}` : null };
+      });
+    };
+    const hitsChat = rowHits();
+    document.querySelector(".settings-button").click();
+    await sleep(100);
+    const sheetShown = document.getElementById("island").dataset.sheet;
+    const hitsSheet = rowHits();
+    document.querySelector(".settings-button").click();
+    await sleep(100);
+    results.push({ name: "a click on the notch row lands in .top, also over the settings sheet", ok: [...hitsChat, ...hitsSheet].every((h) => h.inTop) && sheetShown === "settings", detail: { sheetShown, hitsChat, hitsSheet } });
     await press(top);
     const heldMode = mode();
     const heldFocus = document.activeElement === field;

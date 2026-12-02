@@ -25,6 +25,7 @@ Preconditions: `verify.sh` の Doctor が通る。
   - `a click-opened panel closes on a click on the notch row, not inside`（`afterRowClick` が `collapsed`、`released` が1）
   - `hover-opened: the first row click holds it, the second closes`
   - `after Esc, a hover-open does not close on its first row click`
+  - `a click on the notch row lands in .top, also over the settings sheet`（帯の5点が `.top` に当たる）
   - `clicking the open panel focuses the input; hover does not`
 - **hover、no-reopen。** `verify.sh rust` を走らせる。`cargo-test.txt` に次が ok で出る
   - `tests::hover_opens_and_leaving_closes`
