@@ -54,6 +54,14 @@ window.__runTests = async function () {
   const md = [...document.querySelectorAll(".msg.muse")].pop();
   const ok = md && md.querySelector("h1") && md.querySelector("ul li strong") && md.querySelector("pre code") && md.querySelector("table td") && md.querySelector("a[href='https://example.com']") && !md.querySelector("script") && !md.querySelector("[onerror]");
   results.push({ name: "markdown renders and is sanitized", ok: !!ok, detail: { html: md ? md.innerHTML.slice(0, 160) : null } });
+  // Link cards: the backend turns Muse's link cards into "[title](<url>)" or "<url>" (src-tauri endo::presentation_links).
+  snap.messages = [...snap.messages, { key: "t:card", role: "muse", text: "これだね：\n\n[Someone \\(@someone\\) on X](<https://x.com/someone/status/1>)\n\n<https://example.com/a_(b)>", status: "done", at: 101.5, mine: true }];
+  __mock.emit("muse://update", snap);
+  await sleep(200);
+  const card = [...document.querySelectorAll(".msg.muse")].pop();
+  const links = card ? [...card.querySelectorAll("a[href]")].map((a) => [a.textContent, a.getAttribute("href")]) : [];
+  const want = [["Someone (@someone) on X", "https://x.com/someone/status/1"], ["https://example.com/a_(b)", "https://example.com/a_(b)"]];
+  results.push({ name: "link cards show as links", ok: JSON.stringify(links) === JSON.stringify(want), detail: { links } });
   // History from the official app can arrive later but older; it must sit in time order.
   snap.messages = [{ key: "endo:old", role: "you", text: "電話から送った古い文", status: "done", at: -5, mine: null }, ...snap.messages];
   __mock.emit("muse://update", snap);

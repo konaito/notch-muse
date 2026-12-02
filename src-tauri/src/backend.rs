@@ -214,7 +214,7 @@ pub fn merge_messages(history: &mut Vec<Message>, index: &mut HashMap<String, us
         let message = Message {
             key: format!("{run_id}:{id}"),
             role: role.to_string(),
-            text: raw.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
+            text: text_with_links(raw.get("text").and_then(Value::as_str).unwrap_or(""), raw.get("presentations")),
             status: raw.get("status").and_then(Value::as_str).unwrap_or("").to_string(),
             at: raw.get("at").and_then(Value::as_u64).unwrap_or_else(now_ms),
             mine: raw.get("mine").and_then(Value::as_bool),
@@ -242,6 +242,44 @@ pub fn merge_messages(history: &mut Vec<Message>, index: &mut HashMap<String, us
         rebuild_index(history, index);
     }
     changed
+}
+
+/// A reply's text followed by its link cards' links, except links whose URL
+/// the text already has. Muse's app shows these cards in place of the URL, so
+/// the text alone can end where the link was ("これだね：").
+fn text_with_links(text: &str, presentations: Option<&Value>) -> String {
+    let missing: Vec<Value> = presentations
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|p| {
+            p.get("data").and_then(|d| d.get("url")).and_then(Value::as_str).is_none_or(|url| !text.contains(url))
+        })
+        .cloned()
+        .collect();
+    match crate::endo::presentation_links(&Value::Array(missing)) {
+        Some(links) if text.trim().is_empty() => links,
+        Some(links) => format!("{}\n\n{links}", text.trim_end()),
+        None => text.to_string(),
+    }
+}
+
+/// The URLs of a message that is nothing but links in the form
+/// [`crate::endo::presentation_links`] writes (`<url>` or `[title](<url>)`).
+fn link_only_urls(text: &str) -> Option<Vec<&str>> {
+    let urls: Vec<&str> = text
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let url = match p.strip_prefix('[') {
+                Some(rest) => rest.rsplit_once("](<")?.1.strip_suffix(">)")?,
+                None => p.strip_prefix('<')?.strip_suffix('>')?,
+            };
+            (url.starts_with("https://") || url.starts_with("http://")).then_some(url)
+        })
+        .collect::<Option<_>>()?;
+    (!urls.is_empty()).then_some(urls)
 }
 
 fn rebuild_index(history: &[Message], index: &mut HashMap<String, usize>) {
@@ -306,6 +344,15 @@ pub fn conversation(history: &[Message], reactions: &Reactions, limit: usize) ->
         if m.key.starts_with(ENDO_PREFIX) {
             if m.server_id.as_deref().is_some_and(|id| ids.contains(id)) {
                 continue;
+            }
+            // A link card of the official app whose links a reply here already shows.
+            if let Some(urls) = link_only_urls(&m.text) {
+                let shown = |url: &str| {
+                    local.iter().any(|(l, _)| l.role == m.role && l.at.abs_diff(m.at) <= SAME_TURN_WINDOW_MS && l.text.contains(url))
+                };
+                if urls.iter().all(|u| shown(u)) {
+                    continue;
+                }
             }
             let text = norm(&m.text);
             let twin = local
@@ -1174,6 +1221,53 @@ mod tests {
         assert!(merge_messages(&mut history, &mut index, 8, &restarted));
         let texts: Vec<_> = history.iter().map(|m| (m.key.as_str(), m.text.as_str(), m.status.as_str())).collect();
         assert_eq!(texts, vec![("7:1", "hi", "sent"), ("7:2", "Hello", "done"), ("8:1", "again", "sent")]);
+    }
+
+    /// The gadget passes link cards on as `presentations` in the official app's
+    /// cached shape; the URL is not in the reply's text.
+    #[test]
+    fn merge_shows_link_cards_as_links() {
+        let card = |url: &str| json!({"kind": "external_link", "data": {"url": url}, "displayText": format!("[Someone (@someone) on X]({url})")});
+        let x = "https://x.com/someone/status/1";
+        let incoming = vec![
+            json!({"id": 51, "role": "muse", "text": "これだね、君が最初に共有してくれたやつ：\n\n", "status": "done", "at": 1, "server_id": "host", "presentations": [card(x)]}),
+            json!({"id": 52, "role": "muse", "text": "", "status": "done", "at": 2, "server_id": "card-1", "presentations": [card("https://example.com/a")]}),
+            json!({"id": 53, "role": "muse", "text": format!("もう貼ってある {x}"), "status": "done", "at": 3, "presentations": [card(x)]}),
+            json!({"id": 54, "role": "muse", "text": "ただの返事", "status": "done", "at": 4, "presentations": [{"kind": "browser_task"}]}),
+        ];
+        let mut history = Vec::new();
+        let mut index = HashMap::new();
+        assert!(merge_messages(&mut history, &mut index, 7, &incoming));
+        let texts: Vec<_> = history.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            vec![
+                "これだね、君が最初に共有してくれたやつ：\n\n[Someone \\(@someone\\) on X](<https://x.com/someone/status/1>)",
+                "[Someone \\(@someone\\) on X](<https://example.com/a>)",
+                "もう貼ってある https://x.com/someone/status/1",
+                "ただの返事",
+            ]
+        );
+    }
+
+    /// When the stream put the card on the reply itself, the official app's
+    /// separate card message is the same link and is not shown twice.
+    #[test]
+    fn transcript_card_is_hidden_when_the_reply_already_shows_its_link() {
+        let mut history = Vec::new();
+        let mut index = HashMap::new();
+        let card = json!({"kind": "external_link", "data": {"url": "https://x.com/someone/status/1"}, "displayText": ""});
+        merge_messages(&mut history, &mut index, 7, &[json!({"id": 51, "role": "muse", "text": "これだね：", "status": "done",
+            "at": 1_000_000, "server_id": "host", "presentations": [card]})]);
+        let endo = |id: &str, text: &str, at: u64| crate::endo::EndoMessage { id: id.into(), role: "muse".into(), text: text.into(), at };
+        merge_endo(&mut history, &mut index, &[
+            endo("host", "これだね：", 1_000_000),
+            endo("card", "[Someone on X](<https://x.com/someone/status/1>)", 1_000_500),
+            endo("other-card", "<https://example.com/b>", 1_000_600),
+            endo("late-card", "<https://x.com/someone/status/1>", 1_000_000 + SAME_TURN_WINDOW_MS + 1),
+        ]);
+        let shown: Vec<_> = conversation(&history, &Reactions::new(), 10).into_iter().map(|m| m.key).collect();
+        assert_eq!(shown, vec!["7:51", "endo:other-card", "endo:late-card"]);
     }
 
     #[test]
