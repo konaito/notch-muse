@@ -214,7 +214,12 @@ pub fn merge_messages(history: &mut Vec<Message>, index: &mut HashMap<String, us
         let message = Message {
             key: format!("{run_id}:{id}"),
             role: role.to_string(),
-            text: text_with_links(raw.get("text").and_then(Value::as_str).unwrap_or(""), raw.get("presentations")),
+            text: match raw.get("status").and_then(Value::as_str) {
+                // Links go after the text, so adding them mid-stream would make the
+                // page redraw the whole reply on every chunk.
+                Some("streaming") => raw.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
+                _ => text_with_links(raw.get("text").and_then(Value::as_str).unwrap_or(""), raw.get("presentations")),
+            },
             status: raw.get("status").and_then(Value::as_str).unwrap_or("").to_string(),
             at: raw.get("at").and_then(Value::as_u64).unwrap_or_else(now_ms),
             mine: raw.get("mine").and_then(Value::as_bool),
@@ -345,12 +350,15 @@ pub fn conversation(history: &[Message], reactions: &Reactions, limit: usize) ->
             if m.server_id.as_deref().is_some_and(|id| ids.contains(id)) {
                 continue;
             }
-            // A link card of the official app whose links a reply here already shows.
+            // A link card of the official app whose links the reply it came with
+            // (the nearest reply here in time) already shows. An earlier reply that
+            // happens to have the same URL does not count.
             if let Some(urls) = link_only_urls(&m.text) {
-                let shown = |url: &str| {
-                    local.iter().any(|(l, _)| l.role == m.role && l.at.abs_diff(m.at) <= SAME_TURN_WINDOW_MS && l.text.contains(url))
-                };
-                if urls.iter().all(|u| shown(u)) {
+                let nearest = local
+                    .iter()
+                    .filter(|(l, _)| l.role == m.role && l.at.abs_diff(m.at) <= SAME_TURN_WINDOW_MS)
+                    .min_by_key(|(l, _)| l.at.abs_diff(m.at));
+                if nearest.is_some_and(|(l, _)| urls.iter().all(|u| l.text.contains(u))) {
                     continue;
                 }
             }
@@ -1234,6 +1242,7 @@ mod tests {
             json!({"id": 52, "role": "muse", "text": "", "status": "done", "at": 2, "server_id": "card-1", "presentations": [card("https://example.com/a")]}),
             json!({"id": 53, "role": "muse", "text": format!("もう貼ってある {x}"), "status": "done", "at": 3, "presentations": [card(x)]}),
             json!({"id": 54, "role": "muse", "text": "ただの返事", "status": "done", "at": 4, "presentations": [{"kind": "browser_task"}]}),
+            json!({"id": 55, "role": "muse", "text": "まだ途中", "status": "streaming", "at": 5, "presentations": [card(x)]}),
         ];
         let mut history = Vec::new();
         let mut index = HashMap::new();
@@ -1246,6 +1255,7 @@ mod tests {
                 "[Someone \\(@someone\\) on X](<https://example.com/a>)",
                 "もう貼ってある https://x.com/someone/status/1",
                 "ただの返事",
+                "まだ途中",
             ]
         );
     }
@@ -1268,6 +1278,24 @@ mod tests {
         ]);
         let shown: Vec<_> = conversation(&history, &Reactions::new(), 10).into_iter().map(|m| m.key).collect();
         assert_eq!(shown, vec!["7:51", "endo:other-card", "endo:late-card"]);
+    }
+
+    /// The reported conversation: an earlier reply lists the URL in its text,
+    /// the next reply's card (same URL) never reached the stream. Only the reply
+    /// nearest to the card counts, so the card stays.
+    #[test]
+    fn transcript_card_stays_when_only_an_earlier_reply_has_its_url() {
+        let mut history = Vec::new();
+        let mut index = HashMap::new();
+        let url = "https://x.com/someone/status/1";
+        merge_messages(&mut history, &mut index, 7, &[
+            json!({"id": 49, "role": "muse", "text": format!("これだよ：\n\n{url}"), "status": "done", "at": 1_000_000, "server_id": "a"}),
+            json!({"id": 51, "role": "muse", "text": "これだね：\n\n", "status": "done", "at": 1_016_000, "server_id": "host"}),
+        ]);
+        let endo = |id: &str, text: &str, at: u64| crate::endo::EndoMessage { id: id.into(), role: "muse".into(), text: text.into(), at };
+        merge_endo(&mut history, &mut index, &[endo("card", &format!("<{url}>"), 1_016_500)]);
+        let shown: Vec<_> = conversation(&history, &Reactions::new(), 10).into_iter().map(|m| m.key).collect();
+        assert_eq!(shown, vec!["7:49", "7:51", "endo:card"]);
     }
 
     #[test]

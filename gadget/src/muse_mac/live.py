@@ -97,6 +97,8 @@ class ChatLog:
                       'rich_shapes': {}, 'presentation_kinds': {},
                       'messages_by_origin': {'this_mac': 0, 'other_device': 0, 'other_context': 0, 'no_context': 0}}
         self._origin = {}
+        # Field sets of transcript messages whose shape is already in rich_shapes.
+        self._transcript_fields = set()
         # Muse's emoji reactions by message id, from reactions.updated (full set
         # per message; an empty list means they were removed). Token-guarded /chat only.
         self._reactions = {}
@@ -204,20 +206,28 @@ class ChatLog:
         """Link cards ride on any event, as a list on the reply or as a message of
         its own in a finished turn's transcript. The official app caches a card as
         a separate message whose text is empty; the stream has not been seen
-        carrying one, so every place is looked at and its shape recorded."""
-        for field in RICH_FIELDS:
-            self._record_rich(f'{name} {field}', payload.get(field))
+        carrying one, so the shape of every non-empty list and of every new set of
+        transcript-message fields is recorded (keys and types only)."""
+        for field, value in payload.items():
+            if isinstance(field, str) and _KEY.match(field):
+                self._record_rich(f'{name} {field}', value)
         streaming = name in ('delta.message_start', 'delta.text_append')
         self._attach_links(server_id, _links(payload.get('presentations')), origin, channel, streaming)
         transcript = payload.get('transcript')
         items = transcript.get('messages') if isinstance(transcript, dict) else None
         for item in items if isinstance(items, list) else ():
-            if not isinstance(item, dict) or not any(isinstance(item.get(f), list) and item.get(f) for f in RICH_FIELDS):
+            if not isinstance(item, dict):
                 continue
-            self._record_rich(f'{name} transcript.messages', [item])
-            for field in RICH_FIELDS:
-                if isinstance(item.get(field), list):
-                    self._record_rich(f'{name} transcript.messages.{field}', item[field])
+            fields = frozenset(k for k in item if isinstance(k, str))
+            if fields not in self._transcript_fields and len(self._transcript_fields) < MAX_EVENT_KINDS:
+                self._transcript_fields.add(fields)
+                shapes = self.stats['rich_shapes']
+                if len(shapes) < MAX_EVENT_KINDS:
+                    label = f'{name} transcript.messages#{len(self._transcript_fields)}'
+                    shapes[label] = _safe_shape(link.shape(item), _CAMEL_KEY)
+            for field, value in item.items():
+                if isinstance(field, str) and _CAMEL_KEY.match(field):
+                    self._record_rich(f'{name} transcript.messages.{field}', value)
             links = _links(item.get('presentations'))
             if links:
                 self._attach_links(_message_id(item) or server_id, links, origin, channel, False)

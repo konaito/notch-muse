@@ -20,7 +20,10 @@ mkdir -p "$OUT"
   echo "main checkout: $MAIN"
   echo "branch: $(git -C "$ROOT" branch --show-current) $(git -C "$ROOT" rev-parse HEAD)"
   echo "dirty files: $(git -C "$ROOT" status --porcelain | wc -l | tr -d ' ')"
-  for tool in bun agent-browser cargo python3 uv; do
+  tools="bun agent-browser cargo python3"
+  # uv only runs the gadget's tests.
+  if [ "$PART" = gadget ] || [ "$PART" = all ]; then tools="$tools uv"; fi
+  for tool in $tools; do
     if command -v "$tool" >/dev/null; then echo "tool $tool: $(command -v "$tool")"; else echo "tool $tool: MISSING"; fi
   done
 } > "$OUT/doctor.txt"

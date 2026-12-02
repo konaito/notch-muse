@@ -370,9 +370,25 @@ def test_chat_log_records_the_shape_of_cards_and_widgets_without_content():
                                                            'state': {'data': 'dict', 'version': 'int'}}]
     assert shapes['delta.text_append widgets'] == [{'data': {'options': ['str[13]']}, 'kind': 'str[6]'}]
     assert 'delta.text_append resources' not in shapes, 'empty lists say nothing'
-    [message] = shapes['delta.message_done transcript.messages']
-    assert message == {'id': 'str[6]', 'presentations': ['dict']}
+    message = shapes['delta.message_done transcript.messages#1']
+    assert set(message) == {'id', 'presentations'} and message['presentations'][0]['kind'] == 'str[13]'
     assert shapes['delta.message_done transcript.messages.presentations'][0]['kind'] == 'str[13]'
     assert stats['presentation_kinds'] == {'external_link': 2, 'option': 1}
+    # A card may come under a list name nobody has seen, or as a transcript
+    # message with other fields: every non-empty list and every new set of
+    # transcript fields is kept, up to a limit.
+    chat.apply('delta.message_done', {'message_id': 'm2', 'actions': [{'kind': 'open_url', 'url': 'https://secret.example/'}],
+                                      'transcript': {'messages': [{'id': 'a', 'content': 'secret text'},
+                                                                  {'id': 'b', 'content': 'more secret'},
+                                                                  {'messageId': 'c', 'content': '', 'presentationCarrier': True}]}})
+    shapes = chat.link_stats()['rich_shapes']
+    assert shapes['delta.message_done actions'] == [{'kind': 'str[8]', 'url': 'str[23]'}]
+    assert shapes['delta.message_done transcript.messages#2'] == {'content': 'str[11]', 'id': 'str[1]'}
+    assert shapes['delta.message_done transcript.messages#3'] == {'content': 'str[0]', 'messageId': 'str[1]', 'presentationCarrier': 'bool'}
+    assert 'delta.message_done transcript.messages#4' not in shapes, 'the same fields again add nothing'
+    for i in range(200):
+        chat.apply(f'other.event_{i}', {'items': [{'kind': 'x'}]})
+    assert len(chat.link_stats()['rich_shapes']) <= 64
     text = json.dumps(stats)
     assert 'x.com' not in text and 'secret' not in text and 'Someone' not in text
+    assert 'secret' not in json.dumps(chat.link_stats())

@@ -33,7 +33,7 @@ worktree でも動く。cargo は本体の checkout の `src-tauri/target` を�
 
 ## Doctor
 
-`verify.sh` は最初に `doctor.txt` を書く。中身はブランチ、コミット、未コミットのファイル数、`bun`・`agent-browser`・`cargo`・`python3`・`uv` の場所。
+`verify.sh` は最初に `doctor.txt` を書く。中身はブランチ、コミット、未コミットのファイル数、`bun`・`agent-browser`・`cargo`・`python3` の場所（gadget と全部のときは `uv` も）。
 どれかが無ければ終了コード2で止まる。`node_modules` が無ければ `bun install` する。
 
 ## Drive
