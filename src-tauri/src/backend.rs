@@ -227,6 +227,16 @@ pub fn merge_messages(history: &mut Vec<Message>, index: &mut HashMap<String, us
             server_id: raw.get("server_id").and_then(Value::as_str).map(str::to_string),
             reactions: Vec::new(),
         };
+        if is_empty_reply(&message) {
+            // Not a bubble: the owner message of a link card that has not arrived,
+            // or a reply that ended with nothing. One already kept leaves.
+            if let Some(i) = index.get(&message.key).copied() {
+                history.remove(i);
+                rebuild_index(history, index);
+                changed = true;
+            }
+            continue;
+        }
         match index.get(&message.key) {
             Some(&i) => {
                 if history[i] != message {
@@ -267,6 +277,11 @@ fn text_with_links(text: &str, presentations: Option<&Value>) -> String {
         Some(links) => format!("{}\n\n{links}", text.trim_end()),
         None => text.to_string(),
     }
+}
+
+/// A finished Muse reply with neither text nor links.
+fn is_empty_reply(m: &Message) -> bool {
+    m.role == "muse" && m.status != "streaming" && m.text.trim().is_empty()
 }
 
 /// The URLs of a message that is nothing but links in the form
@@ -390,8 +405,9 @@ pub fn conversation(history: &[Message], reactions: &Reactions, limit: usize) ->
     out.split_off(start)
 }
 
-/// Messages left mid-flight by a previous run can no longer change.
-pub fn settle_loaded(history: &mut [Message]) {
+/// Messages left mid-flight by a previous run can no longer change. Replies
+/// that ended empty (saved by older versions) are dropped.
+pub fn settle_loaded(history: &mut Vec<Message>) {
     for m in history.iter_mut() {
         match m.status.as_str() {
             "streaming" => m.status = "done".into(),
@@ -399,6 +415,7 @@ pub fn settle_loaded(history: &mut [Message]) {
             _ => {}
         }
     }
+    history.retain(|m| !is_empty_reply(m));
 }
 
 struct Inner {
@@ -1229,6 +1246,39 @@ mod tests {
         assert!(merge_messages(&mut history, &mut index, 8, &restarted));
         let texts: Vec<_> = history.iter().map(|m| (m.key.as_str(), m.text.as_str(), m.status.as_str())).collect();
         assert_eq!(texts, vec![("7:1", "hi", "sent"), ("7:2", "Hello", "done"), ("8:1", "again", "sent")]);
+    }
+
+    /// A finished reply with neither text nor links (the empty owner message of a
+    /// card that has not arrived yet) is not a bubble and is not saved. Once its
+    /// card arrives it is the link.
+    #[test]
+    fn merge_skips_finished_replies_with_no_text_and_no_links() {
+        let mut history = Vec::new();
+        let mut index = HashMap::new();
+        let card = json!({"kind": "external_link", "data": {"url": "https://x.com/someone/status/1"}, "displayText": "https://x.com/someone/status/1"});
+        let empty = vec![
+            json!({"id": 3, "role": "you", "text": "URL を貼って", "status": "sent", "at": 1}),
+            json!({"id": 4, "role": "muse", "text": "", "status": "done", "at": 2, "server_id": "owner"}),
+            json!({"id": 5, "role": "muse", "text": " \n", "status": "done", "at": 3, "presentations": [{"kind": "browser_task"}]}),
+            json!({"id": 6, "role": "muse", "text": "", "status": "streaming", "at": 4}),
+        ];
+        assert!(merge_messages(&mut history, &mut index, 7, &empty));
+        assert_eq!(history.iter().map(|m| m.key.as_str()).collect::<Vec<_>>(), vec!["7:3", "7:6"]);
+        // The reply that was streaming ends empty: it leaves the history.
+        let ended = vec![json!({"id": 6, "role": "muse", "text": "", "status": "done", "at": 4})];
+        assert!(merge_messages(&mut history, &mut index, 7, &ended));
+        assert_eq!(history.iter().map(|m| m.key.as_str()).collect::<Vec<_>>(), vec!["7:3"]);
+        assert_eq!(index.get("7:3"), Some(&0));
+        let with_card = vec![json!({"id": 4, "role": "muse", "text": "", "status": "done", "at": 2, "server_id": "owner", "presentations": [card]})];
+        assert!(merge_messages(&mut history, &mut index, 7, &with_card));
+        assert_eq!(history[1].text, "<https://x.com/someone/status/1>");
+        // Empty replies an older version saved are dropped on load.
+        let mut loaded = vec![
+            Message { key: "1:1".into(), role: "muse".into(), text: "".into(), status: "done".into(), at: 0, mine: Some(false), channel: None, server_id: None, reactions: vec![] },
+            Message { key: "1:2".into(), role: "you".into(), text: "".into(), status: "sent".into(), at: 0, mine: None, channel: None, server_id: None, reactions: vec![] },
+        ];
+        settle_loaded(&mut loaded);
+        assert_eq!(loaded.iter().map(|m| m.key.as_str()).collect::<Vec<_>>(), vec!["1:2"]);
     }
 
     /// The gadget passes link cards on as `presentations` in the official app's

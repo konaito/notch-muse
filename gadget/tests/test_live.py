@@ -2,6 +2,8 @@
 # Added in NotchMuse's copy; not in upstream muse-gadget-macos (see gadget/README.md).
 import asyncio
 import base64
+from copy import deepcopy
+from pathlib import Path
 import inspect
 import io
 import json
@@ -392,3 +394,44 @@ def test_chat_log_records_the_shape_of_cards_and_widgets_without_content():
     text = json.dumps(stats)
     assert 'x.com' not in text and 'secret' not in text and 'Someone' not in text
     assert 'secret' not in json.dumps(chat.link_stats())
+
+
+TURN = json.loads((Path(__file__).parent / 'fixtures' / 'delta_presentation_turn.json').read_text())
+TURN_URL = 'https://x.com/someone/status/1990000000000000001'
+
+
+@pytest.mark.parametrize('order', [(0, 1), (1, 0)], ids=['card-first', 'owner-first'])
+def test_chat_log_shows_a_delta_presentation_card_on_its_owner_message(order):
+    chat = ChatLog(device_id=TURN['device_id'])
+    for i in order:
+        name, payload = TURN['events'][i]
+        chat.apply(name, deepcopy(payload))
+    messages = chat.snapshot()['messages']
+    assert [(m['server_id'], m['text'], m['status'], m.get('mine'), m.get('presentations')) for m in messages] == [
+        ('4f9cf112-0000-4000-8000-000000000abc', '', 'done', True,
+         [{'kind': 'external_link', 'data': {'url': TURN_URL}, 'displayText': TURN_URL}]),
+    ]
+    assert chat.link_stats()['presentation_kinds'] == {'external_link': 1}
+    assert TURN_URL not in json.dumps(chat.link_stats())
+
+
+def test_chat_log_falls_back_to_fallback_text_when_a_card_has_no_url():
+    chat = ChatLog(device_id=TURN['device_id'])
+    payload = deepcopy(TURN['events'][0][1])
+    payload['data'] = {'fallback_text': TURN_URL}
+    chat.apply('delta.presentation', payload)
+    [message] = chat.snapshot()['messages']
+    assert message['presentations'][0]['data']['url'] == TURN_URL
+    other = deepcopy(TURN['events'][0][1])
+    other.update(message_id='other', data={'fallback_text': 'not a link'}, fallback_text='not a link')
+    chat.apply('delta.presentation', other)
+    assert [m['server_id'] for m in chat.snapshot()['messages']] == ['4f9cf112-0000-4000-8000-000000000abc']
+
+
+def test_chat_log_hides_a_finished_reply_with_no_text_and_no_links():
+    chat = ChatLog(device_id=TURN['device_id'])
+    name, payload = TURN['events'][1]
+    chat.apply(name, deepcopy(payload))
+    assert chat.snapshot()['messages'] == []
+    chat.apply('delta.message_start', {'message_id': 'm2', 'chat_context': {'device_id': TURN['device_id']}})
+    assert [m['status'] for m in chat.snapshot()['messages']] == ['streaming'], 'a reply that has only started stays'
