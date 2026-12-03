@@ -1,0 +1,41 @@
+{
+  "_note": "A reply that is only a link card, as /chat/subscribe sent it on 2026-12-03 (keys and value types from the gadget's /state event_shapes; ids, URL and text are synthetic). The card arrives as its own delta.presentation event, not in a presentations list. The owner message ends with an empty delta.message_done whose chat_context has no device_id. Their relative order was not recorded.",
+  "device_id": "node-1234567890a",
+  "events": [
+    ["delta.presentation", {
+      "agent_id": "00000000-0000-4000-8000-000000000001",
+      "chat_context": {"chat_id": "00000000-0000-4000-8000-0000000000c1", "chat_kind": "direct", "device_id": "node-1234567890a",
+                       "event_kind": "message", "originating_channel": "main", "output_modality": "text", "require_mention": false},
+      "chat_event_seq": 41,
+      "data": {"fallback_text": "https://x.com/someone/status/1990000000000000001", "url": "https://x.com/someone/status/1990000000000000001"},
+      "display_text": "https://x.com/someone/status/1990000000000000001",
+      "fallback_text": "https://x.com/someone/status/1990000000000000001",
+      "id": "presentation-0000000000000000000000000001",
+      "is_thread": false,
+      "kind": "external_link",
+      "message_id": "4f9cf112-0000-4000-8000-000000000abc",
+      "parent_agent_id": "00000000-0000-4000-8000-000000000002",
+      "reply_to_text": "https://x.com/someone/status/1990000000000000001",
+      "seq": 120,
+      "session_id": "00000000-0000-4000-8000-000000000003",
+      "state": {"data": {}, "version": 0},
+      "transcript_surface": "main_chat"
+    }],
+    ["delta.message_done", {
+      "actions": [],
+      "agent_id": "00000000-0000-4000-8000-000000000001",
+      "chat_context": {"chat_kind": "direct", "event_kind": "message", "originating_channel": "main", "require_mention": false},
+      "is_thread": false,
+      "message_id": "4f9cf112-0000-4000-8000-000000000abc",
+      "parent_agent_id": "00000000-0000-4000-8000-000000000002",
+      "presentations": [],
+      "reply_to_message_id": "00000000-0000-4000-8000-0000000000aa",
+      "resources": [],
+      "seq": 121,
+      "session_id": "00000000-0000-4000-8000-000000000003",
+      "status": "completed",
+      "transcript_surface": "main_chat",
+      "widgets": []
+    }]
+  ]
+}

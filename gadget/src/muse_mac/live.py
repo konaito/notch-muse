@@ -56,15 +56,22 @@ def _category(value):
     return value if isinstance(value, str) and _CATEGORY.match(value) else None
 
 
+def _web_url(value):
+    url = _text(value)
+    return url if url and len(url) <= MAX_URL and url.startswith(('https://', 'http://')) else None
+
+
 def _links(value):
     """The external_link presentations of a list, cut down to the official app's
-    cached shape: {kind, data: {url}, displayText}. Other kinds are dropped."""
+    cached shape: {kind, data: {url}, displayText}. Other kinds are dropped.
+    Without data.url, a fallback_text that is itself a web URL stands in."""
     out = []
     for item in value if isinstance(value, list) else ():
         if not isinstance(item, dict) or item.get('kind') != 'external_link':
             continue
-        data = item.get('data')
-        url = _text(data.get('url')) if isinstance(data, dict) else None
+        data = item.get('data') if isinstance(item.get('data'), dict) else {}
+        url = (_text(data.get('url')) or _web_url(data.get('fallback_text'))
+               or _web_url(item.get('fallback_text')) or _web_url(item.get('fallbackText')))
         if url is None or len(url) > MAX_URL:
             continue
         display = _text(item.get('displayText')) or _text(item.get('display_text')) or ''
@@ -151,6 +158,9 @@ class ChatLog:
             self.stats['messages_by_origin'][origin] += 1
             if mine:
                 self.stats['replies_for_this_mac'] += 1
+        elif mine and not message.get('mine'):
+            # A card for this Mac whose owner message came without a device id.
+            message['mine'] = True
         return message
 
     def _count_origin(self, name, context, server_id, payload):
@@ -203,16 +213,21 @@ class ChatLog:
                 kept.append(item)
 
     def _fold_rich(self, name, payload, server_id, origin, channel):
-        """Link cards ride on any event, as a list on the reply or as a message of
-        its own in a finished turn's transcript. The official app caches a card as
-        a separate message whose text is empty; the stream has not been seen
-        carrying one, so the shape of every non-empty list and of every new set of
-        transcript-message fields is recorded (keys and types only)."""
+        """Link cards. The stream sends each card as its own delta.presentation
+        event (seen 2026-12-03); a list on the reply or a message of its own in a
+        finished turn's transcript is also taken. The shape of every non-empty
+        list and of every new set of transcript-message fields is recorded (keys
+        and types only)."""
         for field, value in payload.items():
             if isinstance(field, str) and _KEY.match(field):
                 self._record_rich(f'{name} {field}', value)
         streaming = name in ('delta.message_start', 'delta.text_append')
         self._attach_links(server_id, _links(payload.get('presentations')), origin, channel, streaming)
+        if name == 'delta.presentation':
+            # One card per event, at the top level, keyed by its owner message's
+            # message_id (the owner itself ends with an empty delta.message_done).
+            self._record_rich(name, [payload])
+            self._attach_links(server_id, _links([payload]), origin, channel, False)
         transcript = payload.get('transcript')
         items = transcript.get('messages') if isinstance(transcript, dict) else None
         for item in items if isinstance(items, list) else ():
@@ -273,7 +288,12 @@ class ChatLog:
 
     def snapshot(self):
         with self.lock:
-            return {'messages': deepcopy(list(self._messages)), 'reactions': deepcopy(self._reactions),
+            # A finished reply with no text and no links (a card's owner message
+            # before its card) is not a bubble.
+            messages = [m for m in self._messages
+                        if not (m['role'] == 'muse' and m['status'] != 'streaming'
+                                and not m['text'].strip() and not m.get('presentations'))]
+            return {'messages': deepcopy(messages), 'reactions': deepcopy(self._reactions),
                     'activity': self.activity,
                     'pending_approvals': self.pending_approvals, 'stats': deepcopy(self.stats)}
 
