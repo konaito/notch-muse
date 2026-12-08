@@ -256,6 +256,43 @@ window.__runTests = async function () {
   await update({});
   results.push({ name: "unread clears when seen; this Mac's replies do not mark it", ok: stillUnread === "unread" && afterOpen !== "unread" && island.dataset.status !== "unread", detail: { stillUnread, afterOpen, now: island.dataset.status } });
 
+  // The open panel lists each pending approval: what Muse asks (with its name in
+  // place of {assistant}), the app, and the time left. A row opens Muse.
+  const list = document.querySelector(".approvals");
+  const now = Date.now();
+  await update({
+    state: { connection: "connected", muse_name: "Mia" },
+    pending_approvals: 2,
+    approvals: [
+      { id: "apr-1", title: "Allow {assistant} to place a trade with Robinhood?", app: "Robinhood", expires_at: now + 8.5 * 60000, requested_at: now - 60000 },
+      { id: "apr-2", title: null, app: null, expires_at: now - 1000, requested_at: now - 700000 },
+    ],
+  });
+  open();
+  await sleep(600);
+  const rows = [...list.querySelectorAll(".approval")];
+  const rowRead = rows.map((r) => ({ id: r.dataset.approvalId, expired: r.dataset.expired, title: r.querySelector(".approval-title")?.textContent, meta: r.querySelector(".approval-meta")?.textContent ?? null }));
+  const listShown = visible(list) && list.getBoundingClientRect().height > 0;
+  const threadBelow = list.getBoundingClientRect().bottom <= document.querySelector(".thread").getBoundingClientRect().top + 1;
+  const opensBefore = calls("open_muse").length;
+  rows[0]?.querySelector("button").dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+  rows[0]?.querySelector("button").click();
+  await sleep(50);
+  const rowOpened = calls("open_muse").length === opensBefore + 1;
+  const stillOpen = island.dataset.mode === "expanded";
+  await update({ pending_approvals: 0, approvals: [] });
+  const listGone = !visible(list) && list.querySelectorAll(".approval").length === 0;
+  close();
+  await sleep(600);
+  results.push({
+    name: "panel lists pending approvals with app and time left; a row opens Muse",
+    ok: listShown && threadBelow && rows.length === 2 &&
+      rowRead[0].id === "apr-1" && rowRead[0].title === "Allow Mia to place a trade with Robinhood?" && rowRead[0].meta === "Robinhood · 残り 8分" && rowRead[0].expired === "false" &&
+      rowRead[1].title === "承認のお願い" && rowRead[1].meta === "期限切れ" && rowRead[1].expired === "true" &&
+      rowOpened && stillOpen && listGone,
+    detail: { listShown, threadBelow, rowRead, rowOpened, stillOpen, listGone },
+  });
+
   // ---------- Key hint and IME ----------
   const field = document.querySelector(".composer [name=text]");
   const chip = document.querySelector(".hotkey");

@@ -35,6 +35,15 @@ const ja = {
   "status.approvals": "承認待ち {n}件",
   "status.approvalsTitle": "公式の Muse で承認する",
 
+  // Pending approvals listed in the panel
+  "approvals.label": "承認待ちの一覧",
+  "approvals.untitled": "承認のお願い",
+  "approvals.minutes": "残り {n}分",
+  "approvals.hours": "残り {h}時間{m}分",
+  "approvals.underMinute": "残り1分未満",
+  "approvals.expired": "期限切れ",
+  "approvals.hint": "押すと公式の Muse を開きます。承認と拒否はそちらで行います",
+
   // agent.status activity codes
   "activity.online": "待機中",
   "activity.idle": "待機中",
@@ -155,6 +164,14 @@ const en: Record<Key, string> = {
   "status.notInstalled": "Gadget not installed",
   "status.approvals": "{n} to approve",
   "status.approvalsTitle": "Approve in Muse",
+
+  "approvals.label": "Pending approvals",
+  "approvals.untitled": "Approval request",
+  "approvals.minutes": "{n} min left",
+  "approvals.hours": "{h} h {m} min left",
+  "approvals.underMinute": "Under a minute left",
+  "approvals.expired": "Expired",
+  "approvals.hint": "Click to open the official Muse app, where you approve or deny",
 
   "activity.online": "Idle",
   "activity.idle": "Idle",

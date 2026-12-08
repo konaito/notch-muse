@@ -435,3 +435,28 @@ def test_chat_log_hides_a_finished_reply_with_no_text_and_no_links():
     assert chat.snapshot()['messages'] == []
     chat.apply('delta.message_start', {'message_id': 'm2', 'chat_context': {'device_id': TURN['device_id']}})
     assert [m['status'] for m in chat.snapshot()['messages']] == ['streaming'], 'a reply that has only started stays'
+
+
+def test_pending_approvals_keep_title_app_and_expiry_for_the_token_guarded_chat_only():
+    chat = ChatLog()
+    sample = {  # the shape of the official app's own sample approval
+        'approval_id': 'apr-1', 'status': 'pending', 'requested_at_ms': 1000, 'request_expires_at_ms': 601000,
+        'decision_options': [{'kind': 'allow_once', 'label_text': 'Allow'}, {'kind': 'deny', 'label_text': 'Deny'}],
+        'display': {'display_name': 'Robinhood', 'reason': 'approval required',
+                    'permission_question': {'kind': 'connector_action', 'text': 'Allow {assistant} to place a trade?'}},
+    }
+    titled = {'approval_id': 'apr-2', 'display': {'card_title': 'Card title', 'summary_title': 'Summary'}}
+    chat.apply('approvals.snapshot', {'pending_approvals': [
+        sample, titled, {'approval_id': 'apr-3', 'status': 'decided'}, {'display': {}}, 'junk',
+        {'approval_id': 'x' * 200}, {'approval_id': 'apr-4', 'display': {'reason': 'r' * 999}, 'request_expires_at_ms': True},
+    ]})
+    snapshot = chat.snapshot()
+    assert snapshot['pending_approvals'] == 7
+    assert snapshot['approvals'] == [
+        {'id': 'apr-1', 'title': 'Allow {assistant} to place a trade?', 'app': 'Robinhood', 'expires_at': 601000, 'requested_at': 1000},
+        {'id': 'apr-2', 'title': 'Card title', 'app': None, 'expires_at': None, 'requested_at': None},
+        {'id': 'apr-4', 'title': 'r' * 300, 'app': None, 'expires_at': None, 'requested_at': None},
+    ]
+    assert 'Robinhood' not in json.dumps(chat.link_stats())
+    chat.apply('approvals.snapshot', {'pending_approvals': []})
+    assert chat.snapshot()['approvals'] == []

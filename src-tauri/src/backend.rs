@@ -436,6 +436,8 @@ struct Inner {
     activity_code: Option<String>,
     /// Pending approvals in the last `approvals.snapshot`, when one arrived.
     pending_approvals: Option<i64>,
+    /// The pending approvals themselves (title, app, expiry), for the panel's list.
+    approvals: Vec<Approval>,
     history: Vec<Message>,
     index: HashMap<String, usize>,
     history_dirty: bool,
@@ -505,6 +507,7 @@ impl Backend {
                 activity_at: 0,
                 activity_code: None,
                 pending_approvals: None,
+                approvals: Vec::new(),
                 history,
                 index,
                 history_dirty: false,
@@ -919,6 +922,7 @@ impl Backend {
                     inner.activity_at = now_ms();
                 }
                 inner.pending_approvals = c.get("pending_approvals").and_then(Value::as_i64);
+                inner.approvals = parse_approvals(c.get("approvals"));
                 inner.activity_code = c
                     .pointer("/stats/last_activity_code")
                     .and_then(Value::as_str)
@@ -1011,6 +1015,7 @@ impl Backend {
             "activity_at": inner.activity_at,
             "activity_code": inner.activity_code,
             "pending_approvals": inner.pending_approvals,
+            "approvals": inner.approvals,
             "messages": messages,
             "image": inner.image,
             "avatar": inner.endo_avatar.as_ref().map(|src| json!({ "kind": "image", "src": src })),
@@ -1040,6 +1045,50 @@ impl Backend {
             }
         }
     }
+}
+
+const MAX_APPROVALS: usize = 20;
+const MAX_APPROVAL_TEXT: usize = 300;
+
+/// One pending approval as the gadget's `/chat` reports it (see `_approval` in live.py).
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Approval {
+    pub id: String,
+    pub title: Option<String>,
+    pub app: Option<String>,
+    /// `request_expires_at_ms`: after this Muse no longer takes a decision.
+    pub expires_at: Option<u64>,
+    pub requested_at: Option<u64>,
+}
+
+/// Reads the gadget's `approvals` list defensively: entries without an id are dropped,
+/// texts and the list are capped.
+pub fn parse_approvals(value: Option<&Value>) -> Vec<Approval> {
+    let text = |item: &Value, key: &str| {
+        item.get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.chars().take(MAX_APPROVAL_TEXT).collect::<String>())
+    };
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let id = item.get("id").and_then(Value::as_str).filter(|id| !id.is_empty() && id.len() <= 128)?;
+                    Some(Approval {
+                        id: id.to_string(),
+                        title: text(item, "title"),
+                        app: text(item, "app"),
+                        expires_at: item.get("expires_at").and_then(Value::as_u64),
+                        requested_at: item.get("requested_at").and_then(Value::as_u64),
+                    })
+                })
+                .take(MAX_APPROVALS)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn png_data_url(bytes: &[u8]) -> String {
@@ -1212,6 +1261,25 @@ mod tests {
         assert!(!is_sdk_token(&format!("mgst_{}+A", "a".repeat(41))));
         assert_eq!(parse_identity("Gadget: MuseGadgetA1B2C3\nPaired: no\n"), Some("MuseGadgetA1B2C3".into()));
         assert_eq!(parse_identity("Gadget: rm -rf\n"), None);
+    }
+
+    #[test]
+    fn approvals_keep_id_title_app_and_times_and_drop_entries_without_an_id() {
+        let long = "t".repeat(400);
+        let list = json!([
+            { "id": "apr-1", "title": "Allow {assistant} to place a trade?", "app": "Robinhood", "expires_at": 601000, "requested_at": 1000 },
+            { "id": "apr-2", "title": long, "app": "  ", "expires_at": null },
+            { "title": "no id" },
+            "junk",
+            { "id": "x".repeat(200) },
+        ]);
+        let parsed = parse_approvals(Some(&list));
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0], Approval { id: "apr-1".into(), title: Some("Allow {assistant} to place a trade?".into()), app: Some("Robinhood".into()), expires_at: Some(601000), requested_at: Some(1000) });
+        assert_eq!(parsed[1].title.as_ref().map(|t| t.chars().count()), Some(300));
+        assert_eq!(parsed[1].app, None);
+        assert!(parse_approvals(None).is_empty());
+        assert!(parse_approvals(Some(&json!({ "id": "a" }))).is_empty());
     }
 
     #[test]
