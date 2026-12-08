@@ -18,6 +18,15 @@ export type Message = {
   reactions?: string[];
 };
 
+/** One pending approval (approvals.snapshot, reduced by the gadget). Times are epoch ms. */
+export type Approval = {
+  id: string;
+  title: string | null;
+  app: string | null;
+  expires_at: number | null;
+  requested_at: number | null;
+};
+
 type Shape = { w: number; h: number; radius: number; ear: number };
 export type Mode = "collapsed" | "peek" | "expanded";
 
@@ -30,6 +39,8 @@ export type Snapshot = {
   activity_code?: string | null;
   /** Pending approvals in the last approvals.snapshot. */
   pending_approvals?: number | null;
+  /** The pending approvals themselves, for the panel's list. */
+  approvals?: Approval[];
   messages: Message[];
   image: string | null;
   avatar?: { kind: "image"; src: string } | null;
@@ -59,6 +70,7 @@ export const form = island.querySelector(".composer") as HTMLFormElement;
 export const input = form.querySelector("textarea") as HTMLTextAreaElement;
 const hotkeyChip = form.querySelector(".hotkey") as HTMLElement;
 const newMessages = island.querySelector(".new-messages") as HTMLButtonElement;
+const approvalList = island.querySelector(".approvals") as HTMLUListElement;
 
 const PEEK_MS = 6500;
 
@@ -282,6 +294,74 @@ function renderStatus() {
   if (s) renderAvatar(s, status);
 }
 
+// ---------- Pending approvals ----------
+
+/** "残り 8分", "期限切れ" and so on, for an approval's request_expires_at_ms. */
+export function approvalTimeLeft(expiresAt: number | null, now = Date.now()): { text: string; expired: boolean } | null {
+  if (!expiresAt) return null;
+  const left = expiresAt - now;
+  if (left <= 0) return { text: t("approvals.expired"), expired: true };
+  const minutes = Math.floor(left / 60000);
+  if (minutes < 1) return { text: t("approvals.underMinute"), expired: false };
+  if (minutes < 60) return { text: t("approvals.minutes", { n: minutes }), expired: false };
+  return { text: t("approvals.hours", { h: Math.floor(minutes / 60), m: minutes % 60 }), expired: false };
+}
+
+let approvalTimer = 0;
+let approvalsShown = "";
+
+/**
+ * Lists each pending approval (what Muse asks, which app, time left) above the
+ * conversation. Deciding needs the official app: the Gadget SDK has no API for it
+ * and Muse's approval API refuses the gadget's credential (403), so a row opens Muse.
+ */
+function renderApprovals(s: Snapshot) {
+  const items = s.state.connection === "connected" ? (s.approvals ?? []) : [];
+  const museName = typeof s.state.muse_name === "string" && s.state.muse_name ? s.state.muse_name : "Muse";
+  const now = Date.now();
+  const rows = items.map((a) => {
+    const left = approvalTimeLeft(a.expires_at, now);
+    const title = (a.title ?? t("approvals.untitled")).replace(/\{assistant\}/g, museName);
+    const meta = [a.app, left?.text].filter(Boolean).join(" · ");
+    return { id: a.id, title, meta, expired: left?.expired ?? false };
+  });
+  const key = JSON.stringify(rows);
+  window.clearTimeout(approvalTimer);
+  // Time left moves on its own: re-render while anything is listed.
+  if (rows.length > 0) approvalTimer = window.setTimeout(() => ui.snapshot && renderApprovals(ui.snapshot), 15000);
+  if (key === approvalsShown) return;
+  approvalsShown = key;
+  approvalList.hidden = rows.length === 0;
+  approvalList.setAttribute("aria-label", t("approvals.label"));
+  approvalList.replaceChildren(
+    ...rows.map((row) => {
+      const li = document.createElement("li");
+      li.className = "approval";
+      li.dataset.approvalId = row.id;
+      li.dataset.expired = String(row.expired);
+      const button = document.createElement("button");
+      button.type = "button";
+      button.title = t("approvals.hint");
+      const title = document.createElement("span");
+      title.className = "approval-title";
+      title.textContent = row.title;
+      button.append(title);
+      if (row.meta) {
+        const meta = document.createElement("span");
+        meta.className = "approval-meta";
+        meta.textContent = row.meta;
+        button.append(meta);
+      }
+      li.append(button);
+      return li;
+    }),
+  );
+}
+
+approvalList.addEventListener("click", (event) => {
+  if ((event.target as HTMLElement).closest(".approval button")) void invoke("open_muse").catch(() => {});
+});
+
 // ---------- Thread ----------
 
 type Rendered = {
@@ -482,6 +562,7 @@ export function apply(s: Snapshot) {
   if (s.settle_ms) ui.closeMs = s.settle_ms.close;
   if (s.state.connection === "connected") everConnected = true;
   renderSetup(s);
+  renderApprovals(s);
   const grew = renderThread(s);
   afterContentChange(grew);
 

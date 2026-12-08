@@ -22,6 +22,8 @@ MAX_DISPLAY = 500
 RICH_FIELDS = ('presentations', 'widgets', 'resources')
 HEALTHY_STREAM_S = 30
 RESUBSCRIBE_MAX_S = 60
+MAX_APPROVALS = 20
+MAX_APPROVAL_TEXT = 300
 
 
 def now_ms():
@@ -49,6 +51,35 @@ def _safe_shape(value, key=_KEY):
     if isinstance(value, list):
         return [_safe_shape(value[0], key)] if value else []
     return value
+
+
+def _approval(item):
+    """One pending approval from approvals.snapshot, reduced to what the notch shows.
+
+    The display fields follow the official app's own sample (card_title,
+    permission_question.text, summary_title, reason, display_name). Text may
+    hold an {assistant} placeholder; the page fills in the Muse's name.
+    """
+    if not isinstance(item, dict):
+        return None
+    approval_id = _text(item.get('approval_id'))
+    if approval_id is None or len(approval_id) > 128:
+        return None
+    if item.get('status') not in (None, 'pending'):
+        return None
+    display = item.get('display') if isinstance(item.get('display'), dict) else {}
+    question = display.get('permission_question') if isinstance(display.get('permission_question'), dict) else {}
+    title = next((t for t in (_text(display.get('card_title')), _text(question.get('text')),
+                              _text(display.get('summary_title')), _text(display.get('reason'))) if t), None)
+    app = _text(display.get('display_name'))
+    times = {key: item.get(key) for key in ('request_expires_at_ms', 'requested_at_ms')}
+    times = {key: value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+             for key, value in times.items()}
+    return {'id': approval_id,
+            'title': title[:MAX_APPROVAL_TEXT] if title else None,
+            'app': app[:MAX_APPROVAL_TEXT] if app else None,
+            'expires_at': times['request_expires_at_ms'],
+            'requested_at': times['requested_at_ms']}
 
 
 def _category(value):
@@ -94,6 +125,8 @@ class ChatLog:
         self._next = 1
         self.activity = ''
         self.pending_approvals = None
+        # Pending approvals as shown in the notch (see _approval); [] until a snapshot arrives.
+        self.approvals = []
         self.stats = {'events': 0, 'last_event_at': None, 'acks': 0, 'last_ack_at': None,
                       'subscribe': 'closed', 'subscribe_opened_at': None, 'session_started_at': None,
                       'sessions': 0, 'replies_for_this_mac': 0,
@@ -270,6 +303,8 @@ class ChatLog:
             if name == 'approvals.snapshot':
                 pending = payload.get('pending_approvals')
                 self.pending_approvals = len(pending) if isinstance(pending, list) else None
+                items = (_approval(item) for item in pending) if isinstance(pending, list) else ()
+                self.approvals = [item for item in items if item][:MAX_APPROVALS]
                 return
             if name not in ('delta.message_start', 'delta.text_append', 'delta.message_done', 'message.assistant'):
                 return
@@ -295,7 +330,8 @@ class ChatLog:
                                 and not m['text'].strip() and not m.get('presentations'))]
             return {'messages': deepcopy(messages), 'reactions': deepcopy(self._reactions),
                     'activity': self.activity,
-                    'pending_approvals': self.pending_approvals, 'stats': deepcopy(self.stats)}
+                    'pending_approvals': self.pending_approvals, 'approvals': deepcopy(self.approvals),
+                    'stats': deepcopy(self.stats)}
 
     def link_stats(self):
         """Counters and times only; safe for the unauthenticated /state route."""

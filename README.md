@@ -179,7 +179,7 @@ It is vendored rather than a submodule or fork: no second public repository is n
 
 | Shows | When | Click |
 | --- | --- | --- |
-| Pending approvals count (yellow) | Muse's `approvals.snapshot` has pending items | Collapsed: opens the panel. In the panel, clicking "N to approve" opens the official Muse app (or the web) |
+| Pending approvals count (yellow) | Muse's `approvals.snapshot` has pending items | Collapsed: opens the panel. The open panel lists each pending approval at the top: what Muse asks to do, the app, and the time left before it expires. Clicking a row or "N to approve" opens the official Muse app (or the web) |
 | Unread (white dot) | A reply reached a device other than this Mac and you have not seen it in the panel | Opens the panel; cleared once you have seen the bottom of the conversation |
 | Muse's activity | Otherwise, from the `activity_code` of `agent.status` on the reply stream | Opens the panel |
 
