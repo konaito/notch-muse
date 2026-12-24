@@ -297,7 +297,7 @@ window.__runTests = async function () {
   // A reply shows one line under the notch for the snapshot's peek_ms, counted from
   // the moment the island is in peek, and asking again while it shows starts the time over.
   {
-    const PEEK = 600;
+    const PEEK = 1000;
     const modeNow = () => island.dataset.mode;
     const setModes = (from) => __mock.calls.slice(from).filter((c) => c.cmd === "set_mode").map((c) => c.args.mode);
     const reply = (key, text) => {

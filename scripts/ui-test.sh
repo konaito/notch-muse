@@ -20,7 +20,7 @@ trap 'kill $SERVER 2>/dev/null; rm -rf "$WORK"' EXIT
 sleep 0.5
 AB="agent-browser --session notchmuse-uitest"
 # agent-browser gives up on a command with no answer after 30s and the tests take
-# about 23s (measured 2026-12-25): start them, then ask for the result until it is there.
+# about 25s (measured 2026-12-25): start them, then ask for the result until it is there.
 run_tests() {
   $AB eval "window.__results = null; window.__runTests().then((r) => { window.__results = JSON.stringify(r); }, (e) => { window.__results = 'threw: ' + e; }); 'started'" >/dev/null 2>&1 || true
   n=0

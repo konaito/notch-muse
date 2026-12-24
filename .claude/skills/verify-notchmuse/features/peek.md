@@ -31,7 +31,7 @@ Preconditions: `verify.sh` の Doctor が通る。
 
 検査の書き方:
 
-- 時間は `await update({ peek_ms: 600 })` で差し替える。20秒は待たない
+- 時間は `await update({ peek_ms: 1000 })` で差し替える。20秒は待たない。短くしすぎると、2通目が1通目の期限より先に届く余裕（`PEEK` の4割から150msを引いた時間）が無くなり、検査が不安定になる
 - 描画が止まった状態は、`window.requestAnimationFrame` を、コールバックを溜めるだけの関数に差し替えて作る。本物に戻してから、溜めた分を本物に渡す。`peek()` は rAF を2回重ねて呼ぶので、戻す前に流すと2回目がまた溜まる
 - peek を出すには、新しい `key` の `role: "muse"`、`status: "done"` のメッセージを足して `muse://update` を emit する。`mine: true` にすると未読の印は動かない
 
@@ -53,5 +53,6 @@ scripts/peek-durations.py --since 2026-12-26
 - 代役の `set_mode` は、Rust の `set_mode_now` と同じく、いまと同じ mode を頼まれてもイベントを出さない。peek の間の2通目では `notch://mode` が来ないので、page は自分で数え直す。代役が毎回イベントを出すと、数え直しを外しても検査が通ってしまう
 - `ui-events.log` を書くのは page。画面が消えている間に Rust が peek を戻しても、`mode:collapsed` が記録されるのは page が動き出した後になる。集計では長く見える行が残りうるので、`ended by` と `hover` で読み分ける
 - Rust の時間は `Instant` で数える。Mac がスリープしている間は進まないので、スリープをまたいだ peek は、復帰してから残りの時間で戻る
+- 返事、caption、画像が20秒以内に続けて届く間は、数え直すので peek が出続ける。集計では「25秒より長い、`ended by` が collapsed、`hover` が no」の行になり、残った peek と同じ見え方になる
 - 右側の「新着」の印は peek と別で、開くまで残る
 - 2026-12-25 までの版は、peek を頼んだ時から6.5秒を数えていた。描画が止まっている間にタイマーが切れ、後から入った peek が残った（issue #19）

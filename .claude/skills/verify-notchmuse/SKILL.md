@@ -44,7 +44,7 @@ page の検査は `scripts/ui-test/tests.js` の `window.__runTests` に足す�
 - クリック: `el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))`。ノッチの帯は `.top`、会話は `.thread`、入力欄は `.composer [name=text]`、アバターは `.avatar`、右側の文字は `.status-text`
 - 状態の読み方: `#island` の `data-mode`（collapsed、peek、expanded）、`data-status`、`data-sheet`。Rust への呼び出しは `__mock.calls`（`set_mode`、`focus_panel`、`release_panel`、`send_chat`、`open_muse`）
 - 実キー: Shift+Return と Return だけは合成イベントで代わりにならないので、`ui-test.sh` の後半が agent-browser の `press` で打つ
-- 検査の長さ: agent-browser は、返事の無いコマンドを30秒で打ち切る。日本語の検査は約23秒かかる（どちらも 2026-12-25 に1回測った）。`ui-test.sh` は検査を始めてから、結果（`window.__results`）を1秒ごとに聞きに行く。150回聞いても結果が無いと `could not run tests` で終了コード2になる
+- 検査の長さ: agent-browser は、返事の無いコマンドを30秒で打ち切る。日本語の検査は約25秒かかる（どちらも 2026-12-25 に1回測った）。`ui-test.sh` は検査を始めてから、結果（`window.__results`）を1秒ごとに聞きに行く。150回聞いても結果が無いと `could not run tests` で終了コード2になる
 
 Rust の判定を変えたら、`src-tauri/src/lib.rs` の `mod tests` に、読み取りの列（カーソルが島の上か、mode、key か）と期待する mode の変化を書く。
 
