@@ -18,7 +18,7 @@ NotchMuse の画面は `index.html` と `src/*.ts` の page で、ノッチの�
 
 ```sh
 .claude/skills/verify-notchmuse/verify.sh          # page、Rust、gadget の全部
-.claude/skills/verify-notchmuse/verify.sh ui       # page だけ（約30秒）
+.claude/skills/verify-notchmuse/verify.sh ui       # page だけ（約40秒）
 .claude/skills/verify-notchmuse/verify.sh rust     # Rust だけ
 .claude/skills/verify-notchmuse/verify.sh gadget   # gadget の pytest だけ（初回は uv が gadget/.venv を作る）
 ```
@@ -44,6 +44,7 @@ page の検査は `scripts/ui-test/tests.js` の `window.__runTests` に足す�
 - クリック: `el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))`。ノッチの帯は `.top`、会話は `.thread`、入力欄は `.composer [name=text]`、アバターは `.avatar`、右側の文字は `.status-text`
 - 状態の読み方: `#island` の `data-mode`（collapsed、peek、expanded）、`data-status`、`data-sheet`。Rust への呼び出しは `__mock.calls`（`set_mode`、`focus_panel`、`release_panel`、`send_chat`、`open_muse`）
 - 実キー: Shift+Return と Return だけは合成イベントで代わりにならないので、`ui-test.sh` の後半が agent-browser の `press` で打つ
+- 検査の長さ: agent-browser は、返事の無いコマンドを約30秒で打ち切る。`ui-test.sh` は検査を始めてから、結果（`window.__results`）を1秒ごとに聞きに行く。検査が全部で150秒を超えると `could not run tests` で終了コード2になる
 
 Rust の判定を変えたら、`src-tauri/src/lib.rs` の `mod tests` に、読み取りの列（カーソルが島の上か、mode、key か）と期待する mode の変化を書く。
 

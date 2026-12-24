@@ -51,6 +51,8 @@ tauri_panel! {
 const HOVER_OPEN: Duration = Duration::from_millis(120);
 /// Boring Notch closes 100ms after the cursor leaves.
 const LEAVE_CLOSE: Duration = Duration::from_millis(100);
+/// A peek goes back to collapsed this long after it was last asked for.
+const PEEK_SHOWN: Duration = Duration::from_secs(20);
 
 struct AppState {
     backend: Arc<Backend>,
@@ -60,6 +62,8 @@ struct AppState {
     dev: Value,
     hotkey_ok: AtomicBool,
     mode: Mutex<Mode>,
+    /// When peek was last asked for. Read only while the mode is peek.
+    peek_since: Mutex<Instant>,
     is_key: AtomicBool,
     /// Dev/bench: mode pinned by MUSE_NOTCH_FORCE, or the bench driving it.
     pinned: AtomicBool,
@@ -71,6 +75,9 @@ struct AppState {
 /// Changes the island's mode: springs the native mask and tells the page.
 fn set_mode_now(app: &AppHandle, mode: Mode) {
     let state = app.state::<AppState>();
+    if mode == Mode::Peek {
+        *state.peek_since.lock().unwrap() = Instant::now();
+    }
     let previous = {
         let mut m = state.mode.lock().unwrap();
         std::mem::replace(&mut *m, mode)
@@ -156,8 +163,15 @@ impl Hover {
     }
 }
 
+/// Whether a peek has had its time. Counted here as well as in the page, whose
+/// timers and frames WebKit stops while the display is off (issue #19).
+fn peek_is_over(mode: Mode, since: Instant, pinned: bool, now: Instant) -> bool {
+    mode == Mode::Peek && !pinned && now.saturating_duration_since(since) >= PEEK_SHOWN
+}
+
 /// Watches the cursor: hover opens, leaving closes, and outside the visible
 /// island the window ignores the mouse so clicks reach the apps underneath.
+/// Also sends a peek back to collapsed once it has had its time.
 fn watch_cursor(app: AppHandle) {
     std::thread::spawn(move || {
         let state = app.state::<AppState>();
@@ -176,7 +190,10 @@ fn watch_cursor(app: AppHandle) {
                 .unwrap_or(false);
             let pinned = state.pinned.load(Ordering::SeqCst);
             let is_key = state.is_key.load(Ordering::SeqCst);
-            let (crossed, next) = hover.step(now_inside, mode, is_key, pinned, Instant::now());
+            let now = Instant::now();
+            let (crossed, next) = hover.step(now_inside, mode, is_key, pinned, now);
+            let peek_over = peek_is_over(mode, *state.peek_since.lock().unwrap(), pinned, now);
+            let next = next.or(peek_over.then_some(Mode::Collapsed));
             let inside = hover.inside;
             if crossed {
                 let _ = app.emit("notch://hover", inside);
@@ -292,6 +309,7 @@ fn get_snapshot(state: tauri::State<AppState>) -> Value {
         "open": (island::settle_seconds(true) * 1000.0).round(),
         "close": (island::settle_seconds(false) * 1000.0).round(),
     });
+    snapshot["peek_ms"] = json!(PEEK_SHOWN.as_millis() as u64);
     snapshot["shapes"] = json!({
         "collapsed": island::shape(Mode::Collapsed, state.geometry.notch_width, state.geometry.notch_height),
         "peek": island::shape(Mode::Peek, state.geometry.notch_width, state.geometry.notch_height),
@@ -606,6 +624,7 @@ pub fn run() {
                 dev,
                 hotkey_ok: false.into(),
                 mode: Mutex::new(forced.unwrap_or(Mode::Collapsed)),
+                peek_since: Mutex::new(Instant::now()),
                 is_key: false.into(),
                 pinned: (forced.is_some() || bench).into(),
                 bench,
@@ -716,5 +735,40 @@ mod tests {
         run(&mut h, &mut t, &mut mode, true, true, 500);
         mode = Mode::Collapsed;
         assert_eq!(run(&mut h, &mut t, &mut mode, true, false, 1000), vec![]);
+    }
+
+    #[test]
+    fn a_peek_is_over_after_its_time_and_not_before() {
+        let since = Instant::now();
+        assert!(!peek_is_over(Mode::Peek, since, false, since));
+        assert!(!peek_is_over(Mode::Peek, since, false, since + PEEK_SHOWN - TICK));
+        assert!(peek_is_over(Mode::Peek, since, false, since + PEEK_SHOWN));
+        assert!(peek_is_over(Mode::Peek, since, false, since + PEEK_SHOWN * 1000));
+    }
+
+    /// Asked for again while showing (a second reply), the time starts over.
+    #[test]
+    fn a_peek_asked_for_again_gets_its_full_time() {
+        let first = Instant::now();
+        let again = first + PEEK_SHOWN - TICK;
+        assert!(!peek_is_over(Mode::Peek, again, false, first + PEEK_SHOWN));
+        assert!(peek_is_over(Mode::Peek, again, false, again + PEEK_SHOWN));
+    }
+
+    /// MUSE_NOTCH_FORCE=peek pins the peek for screenshots; the other modes have no time limit.
+    #[test]
+    fn only_an_unpinned_peek_runs_out() {
+        let since = Instant::now();
+        let late = since + PEEK_SHOWN * 1000;
+        assert!(!peek_is_over(Mode::Peek, since, true, late));
+        assert!(!peek_is_over(Mode::Expanded, since, false, late));
+        assert!(!peek_is_over(Mode::Collapsed, since, false, late));
+    }
+
+    /// A reading taken just before peek was asked for again must not end it.
+    #[test]
+    fn a_reading_older_than_the_request_does_not_end_the_peek() {
+        let now = Instant::now();
+        assert!(!peek_is_over(Mode::Peek, now + TICK, false, now));
     }
 }

@@ -18,7 +18,7 @@ Only the source is published. No prebuilt app (.app, DMG, Homebrew, …) is dist
 - What the conversation shows depends on the official-app-data setting:
   - Off (default): what you send from this Mac, Muse's replies to it, and Muse's replies that reached your other devices. Questions you typed on your phone do not appear; the stream carries only Muse's side.
   - On: also the recent messages of the official Muse app's main conversation, including the questions you typed on other devices, merged with this Mac's in time order.
-- When a reply or a display update arrives, one or two lines peek out under the notch for 6.5 seconds.
+- When a reply or a display update arrives, one or two lines peek out under the notch for 20 seconds. Another one arriving meanwhile starts the 20 seconds over.
 - Text and images that Muse sends with `display.set_caption`, `display.draw_png` and `display.draw_url` appear in a display card at the end of the conversation.
 - On first use, a setup form takes the chat's place in the panel: SDK token, how your data is handled, Bluetooth pairing, and confirmation, all guided on screen.
 
@@ -158,13 +158,14 @@ It is vendored rather than a submodule or fork: no second public repository is n
 | `scripts/ui-test.sh` | Runs the page in a browser with a Tauri stand-in: conversation, focus on click, key hint and Return while composing, setup form flow, avatar click, right side, settings, English labels |
 | `scripts/bench.sh <.app> <name>` | Frame intervals and start latency while opening, closing, hovering, sending |
 | `scripts/gadget-state.sh` | Prints the running gadget's GET /state |
+| `scripts/peek-durations.py` | Counts how long each peek stayed, from `ui-events.log`, and lists the ones longer than 25 s with how they ended and whether a hover came first |
 
 ## Behaviour
 
 | State | Looks | When |
 | --- | --- | --- |
 | Collapsed | A black strip as tall as the notch; Muse left, status right | Normally |
-| Peek | One or two lines under the notch | When a reply or caption arrives (6.5 s) |
+| Peek | One or two lines under the notch | When a reply or caption arrives (20 s) |
 | Expanded | A 520 × 500 pt black panel: conversation, display card, input | Hover, click, hotkey |
 
 - Hover does not move focus to the input, so it never takes keystrokes from the app you are using. Clicking the notch, clicking the open panel, or pressing the hotkey makes the panel key and puts the caret in the input, so you can type right away. NotchMuse itself is never activated and the frontmost app stays in front.
