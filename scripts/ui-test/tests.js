@@ -293,6 +293,66 @@ window.__runTests = async function () {
     detail: { listShown, threadBelow, rowRead, rowOpened, stillOpen, listGone },
   });
 
+  // ---------- Peek ----------
+  // A reply shows one line under the notch for the snapshot's peek_ms, counted from
+  // the moment the island is in peek, and asking again while it shows starts the time over.
+  {
+    const PEEK = 1000;
+    const modeNow = () => island.dataset.mode;
+    const setModes = (from) => __mock.calls.slice(from).filter((c) => c.cmd === "set_mode").map((c) => c.args.mode);
+    const reply = (key, text) => {
+      snap.messages = [...snap.messages, { key, role: "muse", text, status: "done", at: Date.now(), mine: true }];
+      __mock.emit("muse://update", snap);
+    };
+    await update({ peek_ms: PEEK });
+
+    const c0 = __mock.calls.length;
+    reply("t:peek-1", "のぞきの1行");
+    await sleep(150);
+    const entered = modeNow();
+    await sleep(PEEK + 300);
+    results.push({ name: "a peek goes back to collapsed after its time", ok: entered === "peek" && modeNow() === "collapsed" && setModes(c0).join() === "peek,collapsed", detail: { entered, end: modeNow(), setModes: setModes(c0), peekMs: PEEK } });
+
+    // The display is off: WebKit runs no frame, so the page asks for peek only once frames run again.
+    const realRaf = window.requestAnimationFrame;
+    const heldFrames = [];
+    const c1 = __mock.calls.length;
+    let whileStopped, modeWhileStopped;
+    window.requestAnimationFrame = (cb) => { heldFrames.push(cb); return 0; };
+    try {
+      reply("t:peek-2", "画面が消えている間に届いた1行");
+      await sleep(PEEK + 500);
+      whileStopped = setModes(c1);
+      modeWhileStopped = modeNow();
+    } finally {
+      window.requestAnimationFrame = realRaf;
+    }
+    for (const cb of heldFrames) realRaf(cb);
+    await sleep(150);
+    const enteredLate = modeNow();
+    const afterFrames = setModes(c1);
+    await sleep(PEEK / 2);
+    const halfway = modeNow();
+    await sleep(PEEK / 2 + 300);
+    results.push({
+      name: "a peek that starts late (frames were stopped) still goes back after its time",
+      ok: whileStopped.length === 0 && modeWhileStopped === "collapsed" && heldFrames.length > 0 && enteredLate === "peek" && afterFrames.join() === "peek" && halfway === "peek" && modeNow() === "collapsed" && setModes(c1).join() === "peek,collapsed",
+      detail: { heldFrames: heldFrames.length, whileStopped, modeWhileStopped, enteredLate, afterFrames, halfway, end: modeNow(), setModes: setModes(c1), peekMs: PEEK },
+    });
+    if (modeNow() !== "collapsed") { close(); await sleep(600); }
+
+    const c2 = __mock.calls.length;
+    reply("t:peek-3", "1通目");
+    await sleep(150 + PEEK * 0.6);
+    reply("t:peek-4", "2通目");
+    await sleep(PEEK * 0.7);
+    const pastTheFirst = modeNow();
+    const shown = document.querySelector(".peek-text").textContent;
+    await sleep(PEEK * 0.3 + 300);
+    results.push({ name: "a second reply while peeking shows for its full time", ok: pastTheFirst === "peek" && shown === "2通目" && modeNow() === "collapsed" && setModes(c2).join() === "peek,peek,collapsed", detail: { pastTheFirst, shown, end: modeNow(), setModes: setModes(c2), peekMs: PEEK } });
+    if (modeNow() !== "collapsed") { close(); await sleep(600); }
+  }
+
   // ---------- Key hint and IME ----------
   const field = document.querySelector(".composer [name=text]");
   const chip = document.querySelector(".hotkey");

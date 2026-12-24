@@ -15,6 +15,7 @@ NotchMuse の利用者が触る動きを、機能ごとに確かめる手順の�
 - [thread.md](thread.md): 会話の表示（最下部への追従、Markdown、時刻の順）
 - [first-run.md](first-run.md): 初回の設定シートと設定
 - [status.md](status.md): 右側の状態表示、承認待ち、未読
+- [peek.md](peek.md): 返事が届いたときにノッチの下に出る1〜2行（のぞき）と、20秒で戻る期限
 
 ## 報告のしかた
 

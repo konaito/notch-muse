@@ -11,10 +11,14 @@
   let cb = 0;
   const handlers = {};
   const calls = [];
+  let mode = SNAP.mode;
   window.__mock = {
     snap: SNAP,
     calls,
-    emit(event, payload) { for (const id of handlers[event] || []) window[`_${id}`]?.({ event, id: 0, payload }); },
+    emit(event, payload) {
+      if (event === "notch://mode") mode = payload;
+      for (const id of handlers[event] || []) window[`_${id}`]?.({ event, id: 0, payload });
+    },
   };
   window.__TAURI_INTERNALS__ = {
     transformCallback(fn) { const id = ++cb; window[`_${id}`] = fn; return id; },
@@ -23,7 +27,11 @@
       calls.push({ cmd, args });
       if (cmd === "get_snapshot") return SNAP;
       if (cmd === "plugin:event|listen") { (handlers[args.event] ||= []).push(args.handler); return args.handler; }
-      if (cmd === "set_mode") { setTimeout(() => window.__mock.emit("notch://mode", args.mode), 0); return null; }
+      // As set_mode_now in Rust: asking for the mode it is already in sends no event.
+      if (cmd === "set_mode") {
+        if (args.mode !== mode) { mode = args.mode; setTimeout(() => window.__mock.emit("notch://mode", args.mode), 0); }
+        return null;
+      }
       return null;
     },
   };

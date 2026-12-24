@@ -18,17 +18,29 @@ python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$WORK" >/dev/null 2
 SERVER=$!
 trap 'kill $SERVER 2>/dev/null; rm -rf "$WORK"' EXIT
 sleep 0.5
-agent-browser --session notchmuse-uitest set viewport 548 524 >/dev/null
-# Japanese first, then the page again with an English macOS language.
-agent-browser --session notchmuse-uitest open "http://127.0.0.1:$PORT/" >/dev/null
-sleep 1
-agent-browser --session notchmuse-uitest eval "window.__runTests().then(r => JSON.stringify(r))" > "$WORK/out.txt" 2>&1 || true
-agent-browser --session notchmuse-uitest open "http://127.0.0.1:$PORT/#en" >/dev/null
-agent-browser --session notchmuse-uitest reload >/dev/null 2>&1 || true
-sleep 1
-agent-browser --session notchmuse-uitest eval "window.__runTests().then(r => JSON.stringify(r))" > "$WORK/out-en.txt" 2>&1 || true
-# Real keystrokes in a fresh page: Shift+Return adds a line, Return sends.
 AB="agent-browser --session notchmuse-uitest"
+# agent-browser gives up on a command with no answer after 30s and the tests take
+# about 25s (measured 2026-12-25): start them, then ask for the result until it is there.
+run_tests() {
+  $AB eval "window.__results = null; window.__runTests().then((r) => { window.__results = JSON.stringify(r); }, (e) => { window.__results = 'threw: ' + e; }); 'started'" >/dev/null 2>&1 || true
+  n=0
+  while [ "$n" -lt 150 ]; do
+    sleep 1
+    $AB eval "window.__results" > "$1" 2>&1 || true
+    [ "$(tail -1 "$1")" != "null" ] && return 0
+    n=$((n + 1))
+  done
+}
+$AB set viewport 548 524 >/dev/null
+# Japanese first, then the page again with an English macOS language.
+$AB open "http://127.0.0.1:$PORT/" >/dev/null
+sleep 1
+run_tests "$WORK/out.txt"
+$AB open "http://127.0.0.1:$PORT/#en" >/dev/null
+$AB reload >/dev/null 2>&1 || true
+sleep 1
+run_tests "$WORK/out-en.txt"
+# Real keystrokes in a fresh page: Shift+Return adds a line, Return sends.
 $AB open "http://127.0.0.1:$PORT/" >/dev/null
 sleep 1
 $AB focus ".composer [name=text]" >/dev/null

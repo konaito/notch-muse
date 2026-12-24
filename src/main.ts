@@ -57,6 +57,8 @@ export type Snapshot = {
   hotkey_ok?: boolean;
   mode?: Mode;
   settle_ms?: { open: number; close: number };
+  /** How long a peek shows before it goes back to collapsed. */
+  peek_ms?: number;
   shapes?: Record<Mode, Shape>;
 };
 
@@ -72,13 +74,12 @@ const hotkeyChip = form.querySelector(".hotkey") as HTMLElement;
 const newMessages = island.querySelector(".new-messages") as HTMLButtonElement;
 const approvalList = island.querySelector(".approvals") as HTMLUListElement;
 
-const PEEK_MS = 6500;
-
 export const ui = {
   mode: "collapsed" as Mode,
   snapshot: null as Snapshot | null,
   bench: false,
   closeMs: 450,
+  peekMs: 20_000,
   /** True while the user is reading at the bottom; false after they scroll up. */
   following: true,
 };
@@ -143,9 +144,10 @@ function onMode(mode: Mode) {
   island.dataset.mode = mode;
   uiEvent(`mode:${mode}`);
   if (mode !== "expanded") heldByClick = false;
+  if (mode === "peek") holdPeek();
+  else window.clearTimeout(peekTimer);
   if (mode === "expanded") {
     island.classList.remove("peeking");
-    window.clearTimeout(peekTimer);
     setUnread(false);
     // The thread was kept pinned while hidden, so the first visible frame is already at the bottom.
     if (ui.following) pinBottom();
@@ -177,6 +179,19 @@ function setUnread(value: boolean) {
   renderStatus();
 }
 
+/**
+ * Counts a peek's time from now. Called once the island is in peek, never when peek
+ * is only asked for: WebKit runs no frame while the display is off, so the request
+ * can leave hours after peek() and a timer started there would already be spent
+ * (issue #19). Rust counts the same time in case this timer is late.
+ */
+function holdPeek() {
+  window.clearTimeout(peekTimer);
+  peekTimer = window.setTimeout(() => {
+    if (ui.mode === "peek") requestMode("collapsed");
+  }, ui.peekMs);
+}
+
 /** Shows one line under the notch. The text is in place before the mask opens. */
 function peek(text: string) {
   if (ui.mode === "expanded") return;
@@ -185,13 +200,12 @@ function peek(text: string) {
   // Two frames: let WebKit commit the text before the native mask reveals it.
   requestAnimationFrame(() =>
     requestAnimationFrame(() => {
-      if (ui.mode !== "expanded") requestMode("peek");
+      if (ui.mode === "expanded") return;
+      // Already in peek: no mode event will come, and the new line gets its full time.
+      if (ui.mode === "peek") holdPeek();
+      requestMode("peek");
     }),
   );
-  window.clearTimeout(peekTimer);
-  peekTimer = window.setTimeout(() => {
-    if (ui.mode === "peek") requestMode("collapsed");
-  }, PEEK_MS);
 }
 
 // ---------- Status ----------
@@ -560,6 +574,7 @@ export function apply(s: Snapshot) {
     root.setProperty("--peek-h", `${s.shapes.peek.h}px`);
   }
   if (s.settle_ms) ui.closeMs = s.settle_ms.close;
+  if (s.peek_ms) ui.peekMs = s.peek_ms;
   if (s.state.connection === "connected") everConnected = true;
   renderSetup(s);
   renderApprovals(s);
